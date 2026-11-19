@@ -16,3 +16,12 @@
 ``
 
 REDACTED_CREDENTIAL
+
+
+kubectl -n postgres port-forward svc/postgres-14-cluster-rw 5432:5432 -n app-zone
+
+
+101.96.217.241
+
+
+export DATABASE_URL='postgresql://smarttitu_assistant:REDACTED_CREDENTIAL@101.96.217.241:5432/smarttitu_assistant?sslmode=disable'
