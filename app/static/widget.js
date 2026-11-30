@@ -46,6 +46,7 @@
     .assistant-actions{display:flex;flex-wrap:wrap;gap:7px;max-width:94%;margin-top:10px}.assistant-actions button{border:1px solid #d6e4fb;border-radius:9px;padding:8px 11px;background:linear-gradient(125deg,#f4f8ff,#eaf2ff);color:#3566b4;font-size:12px;transition:background .18s,border-color .18s}.assistant-actions button:hover{background:#e4efff;border-color:#98b9ef}.assistant-actions button:first-child{background:#eaf2ff;color:#155de6;font-weight:600}.assistant-actions button:disabled{background:#f6f8fb;color:#9da9bc;border-color:#e9edf4;cursor:default}.assistant-actions button:focus-visible{outline:2px solid #5c91e9;outline-offset:3px}
     .guidance-media{width:94%;margin-top:12px}.guidance-media summary{font-size:11px;color:#6e88ad;cursor:pointer;padding:7px 0}.guidance-media .reply-images{width:100%;max-width:100%}
     .guidance-card{box-sizing:border-box;width:94%;margin-top:12px;padding:13px;background:linear-gradient(135deg,#fff,#f4f8ff);border:1px solid #dce7f8;border-radius:13px}.guidance-heading{display:flex;justify-content:space-between;align-items:center;gap:8px;color:#35547f;font-size:12px;font-weight:600}.guidance-badge{font-size:10px;font-weight:500;background:#eaf1ff;color:#5980b9;padding:2px 7px;border-radius:5px;white-space:nowrap}.guidance-stages{list-style:none;padding:0;margin:11px 0;display:grid;gap:7px}.guidance-stages li{display:flex;align-items:center;gap:8px;color:#96a4b9;font-size:11px}.stage-dot{display:grid;place-items:center;width:18px;height:18px;flex-shrink:0;border-radius:50%;background:#edf1f8;font-size:10px}.guidance-stages .current{color:#235eb9;font-weight:600}.current .stage-dot{background:#2468e6;color:#fff;box-shadow:0 0 0 3px #e7efff}.guidance-stages .done{color:#6d8ba7}.done .stage-dot{background:#e5f4ef;color:#409a7f}.guidance-note{font-size:10px;line-height:1.6;color:#8798b0;margin:8px 0 0}
+    .paused-reply{margin:8px 0;color:#64748b;font-size:12px}
     .streaming .bubble:after{content:'';display:inline-block;width:2px;height:1em;background:#3979df;margin-left:3px;vertical-align:-2px;animation:status-glow .8s ease-in-out infinite}
     @keyframes message-in{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:translateY(0)}}@keyframes status-glow{50%{opacity:.35;box-shadow:0 0 0 4px #6393eb15}}
     @media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
@@ -589,7 +590,15 @@
     } finally {
       if (sendController===operation) sendController=null;
       if (signal.aborted && v===generation) {
-        if(liveText && live){live.classList.remove('streaming');live=null;}
+        const paused=element('div','paused-reply','这条消息已暂停');
+        paused.setAttribute('role','status');
+        if(liveText && live){
+          live.classList.remove('streaming');
+          live.append(paused);
+          live=null;
+        }else{
+          loading.before(paused);
+        }
         retry=null;
       }
       live?.remove();loading.remove();if(v===generation) {setBusy(false);input.focus();scroll();}
