@@ -15,8 +15,13 @@
     if(data.type==='smarttitu:ready'){ready=true;}
     else if(data.type==='smarttitu:close')close();
     else if(data.type==='smarttitu:resize' && typeof data.expanded==='boolean'){
-      frame.style.width=data.expanded?'min(860px,calc(100vw - 32px))':'min(414px,calc(100vw - 32px))';
-      frame.style.height=data.expanded?'calc(100dvh - 100px)':'min(680px,calc(100dvh - 100px))';
+      const fullscreen=data.fullscreen===true;
+      frame.style.right=fullscreen?'0':'16px';
+      frame.style.bottom=fullscreen?'0':'84px';
+      frame.style.borderWidth=fullscreen?'0':'1px';
+      frame.style.borderRadius=fullscreen?'0':'18px';
+      frame.style.width=fullscreen?'100vw':data.expanded?'min(860px,calc(100vw - 32px))':'min(414px,calc(100vw - 32px))';
+      frame.style.height=fullscreen?'100dvh':data.expanded?'calc(100dvh - 100px)':'min(680px,calc(100dvh - 100px))';
     }
     else if(data.type==='smarttitu:token-request' && typeof data.id==='string'){
       const current=generation;

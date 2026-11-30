@@ -8,12 +8,13 @@
     layout: 'floating',
     onClose: null,
     onResize: null,
+    onFullscreen: null,
     getToken: null
   };
-  let host, root, panel, launcher, transcript, input, sendButton, quick, status, sourcePane, faqBox, faqList, faqSwap;
+  let host, root, panel, launcher, transcript, input, sendButton, stopButton, quick, status, sourcePane, faqBox, faqList, faqSwap;
   const windowId='window-'+(crypto.randomUUID?.() || Date.now()+'-'+Math.random().toString(36).slice(2));
   let sessionId = null, initialized = false, busy = false, opened = false, expanded = false;
-  let idleTimer, controller, generation = 0, retry = null, lastFocus;
+  let idleTimer, controller, sendController, generation = 0, retry = null, lastFocus;
   let idleSeconds = 1800;
   const style = `
     :host{all:initial;font-family:Inter,-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;color:#17283b;font-size:14px;line-height:1.6}
@@ -48,6 +49,8 @@
     .streaming .bubble:after{content:'';display:inline-block;width:2px;height:1em;background:#3979df;margin-left:3px;vertical-align:-2px;animation:status-glow .8s ease-in-out infinite}
     @keyframes message-in{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:translateY(0)}}@keyframes status-glow{50%{opacity:.35;box-shadow:0 0 0 4px #6393eb15}}
     @media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+    .panel.fullscreen{inset:0;width:100%;height:100dvh;min-height:0;border:0;border-radius:0}
+    .stop{flex-shrink:0;border:1px solid #ceddf1;border-radius:9px;background:#eef4ff;color:#234c89;padding:8px 10px;font-size:12px;white-space:nowrap}
   `;
   function element(tag, cls, text) {
     const node = document.createElement(tag);
@@ -91,12 +94,12 @@
         (response.status===409&&data?.error?.code==='session_busy')
     });
   }
-  async function request(path, method = 'GET', body, correlationId, onRetry=()=>{}) {
+  async function request(path, method = 'GET', body, correlationId, onRetry=()=>{}, signal=controller?.signal) {
     // Message writes are deduplicated server-side by the unchanged request_id.
     const safe=method==='GET'||(method==='POST'&&/\/(?:faq|messages)$/.test(path)&&body?.request_id);
-    const signal=controller?.signal,started=Date.now();let force=false;
+    const started=Date.now();let force=false;
     for(let attempt=0;;attempt++){
-      try{return await requestOnce(path,method,body,correlationId,force);}
+      try{return await requestOnce(path,method,body,correlationId,force,signal);}
       catch(error){
         if(error?.name==='TypeError'||error?.name==='TimeoutError')error.recoverable=true;
         if(signal?.aborted||attempt>=19||Date.now()-started>=240000||(!safe&&!error.authExpired)||!error.recoverable)throw error;
@@ -108,8 +111,8 @@
       }
     }
   }
-  async function requestOnce(path, method, body, correlationId, forceRefresh) {
-    const parent=controller?.signal,scope=new AbortController();
+  async function requestOnce(path, method, body, correlationId, forceRefresh, parent=controller?.signal) {
+    const scope=new AbortController();
     const limit=method==='POST' && /\/messages$/.test(path) ? 180000 : 15000;
     let timedOut=false,timer;
     const onAbort=()=>scope.abort();
@@ -148,22 +151,23 @@
       clearTimeout(timer);parent?.removeEventListener('abort',onAbort);
     }
   }
-  async function streamReply(path,body,onStage,onDelta=()=>{},onMetadata=()=>{}) {
-    try{return await streamReplyOnce(path,body,onStage,onDelta,onMetadata);}
+  async function streamReply(path,body,onStage,onDelta=()=>{},onMetadata=()=>{},signal=controller?.signal) {
+    try{return await streamReplyOnce(path,body,onStage,onDelta,onMetadata,signal);}
     catch(error){
-      if(controller?.signal.aborted||!error.recoverable)throw error;
+      if(signal?.aborted||!error.recoverable)throw error;
       onStage('reconnecting');
       // A committed answer is returned from the cache. If still running, wait on
       // session_busy; if interrupted before commit, restart under the same ID.
-      await retryPause(1000);
-      return request(path,'POST',body,undefined,()=>onStage('reconnecting'));
+      await retryPause(1000,signal);
+      return request(path,'POST',body,undefined,()=>onStage('reconnecting'),signal);
     }
   }
-  async function streamReplyOnce(path,body,onStage,onDelta=()=>{},onMetadata=()=>{}) {
-    const scope=new AbortController(),parent=controller?.signal;
+  async function streamReplyOnce(path,body,onStage,onDelta=()=>{},onMetadata=()=>{},parent) {
+    const scope=new AbortController();
     const abort=()=>scope.abort();parent?.addEventListener('abort',abort,{once:true});
     if(parent?.aborted)scope.abort();
     const timer=setTimeout(abort,180000);
+    let reader;
     try {
       const stopped=new Promise((resolve,reject)=>scope.signal.addEventListener('abort',()=>reject(new Error('请求已取消或超时，请稍后重试')),{once:true}));
       if(scope.signal.aborted)throw new Error('请求已取消');
@@ -179,9 +183,9 @@
       }
       if(!response.ok){let data;try{data=await response.json();}catch{}throw recoverableResponse(response,data);}
       if(!response.body)throw new Error('浏览器不支持流式响应');
-      const reader=response.body.getReader(),decoder=new TextDecoder();let buffer='',result=null;
+      reader=response.body.getReader();const decoder=new TextDecoder();let buffer='',result=null;
       while(true){
-        const part=await reader.read();buffer+=decoder.decode(part.value || new Uint8Array(),{stream:!part.done});
+        const part=await Promise.race([reader.read(),stopped]);buffer+=decoder.decode(part.value || new Uint8Array(),{stream:!part.done});
         let boundary;
         while((boundary=buffer.indexOf('\n\n'))>=0){
           const frame=buffer.slice(0,boundary);buffer=buffer.slice(boundary+2);
@@ -194,7 +198,7 @@
       }
       if(!result)throw Object.assign(new Error('回答传输中断，请重试'),{recoverable:true});return result;
     } catch(error){if(scope.signal.aborted)throw new Error('请求已取消或超时，请稍后重试');if(error instanceof TypeError)throw Object.assign(new Error('无法连接客服，请检查网络后点击重试。'),{recoverable:true});throw error;}
-    finally{clearTimeout(timer);parent?.removeEventListener('abort',abort);}
+    finally{if(scope.signal.aborted)reader?.cancel().catch(()=>{});clearTimeout(timer);parent?.removeEventListener('abort',abort);}
   }
   let syncController=null,syncTimer=null,localRequestId=null,remoteRequestId=null,remoteBubble=null,explicitNew=false;
   function stopSync(){clearTimeout(syncTimer);syncController?.abort();syncController=null;remoteRequestId=null;remoteBubble?.remove();remoteBubble=null;}
@@ -481,7 +485,7 @@
     scroll();
   }
   function clearStatus() { status.textContent='';status.hidden=true; }
-  function setBusy(value) { busy=value;sendButton.disabled=value;input.disabled=value;faqList?.querySelectorAll('button').forEach(b=>{b.disabled=value;});if(faqSwap)faqSwap.disabled=value; }
+  function setBusy(value) { busy=value;stopButton.hidden=!value||!sendController;stopButton.disabled=false;sendButton.hidden=!stopButton.hidden;sendButton.disabled=value;input.disabled=value;faqList?.querySelectorAll('button').forEach(b=>{b.disabled=value;});if(faqSwap)faqSwap.disabled=value; }
   let faqItems=[];
   function renderFAQ(batch) {
     faqItems=Array.isArray(batch?.items)?batch.items:[];
@@ -537,6 +541,7 @@
   }
   async function refresh() {
     stopSync();
+    sendController?.abort();sendController=null;
     controller?.abort();controller=new AbortController();const v=++generation;
     return initialize(v);
   }
@@ -546,7 +551,8 @@
     if (!text || busy) return;
     if (!initialized) { notice('请先完成客服连接。',()=>refresh());return; }
     if (text.length>2000) { notice('问题不能超过2000字');return; }
-    const v=generation;setBusy(true);clearStatus();activity();
+    const v=generation, operation=new AbortController(), signal=operation.signal;
+    sendController=operation;setBusy(true);clearStatus();activity();
     const rid=retrying && retry?.text===text && (retry?.faqId||null)===faqId ? retry.id : ('msg-'+(crypto.randomUUID?.() || Date.now()+'-'+Math.random().toString(36).slice(2)));
     localRequestId=rid;explicitNew=false;
     if (!retrying) message('user',text);
@@ -555,32 +561,38 @@
     const loading=element('div','loading','正在为您解答…');transcript.append(loading);scroll();
     try {
       if (!sessionId) {
-        const created=await request('/smart-bot/v1/sessions','POST',{context:{page_path:location.pathname.slice(0,200),page_title:document.title.slice(0,200)}},rid);
-        if (v!==generation) return;sessionId=created.session_id;
+        const created=await request('/smart-bot/v1/sessions','POST',{context:{page_path:location.pathname.slice(0,200),page_title:document.title.slice(0,200)}},rid,undefined,signal);
+        if (v!==generation || signal.aborted) return;sessionId=created.session_id;
       }
       const path=`/smart-bot/v1/sessions/${sessionId}/messages`,payload={message:text,request_id:rid,...(clientAction?{client_action:clientAction}:{})};
-      const r=faqId ? await request(`/smart-bot/v1/sessions/${sessionId}/faq`,'POST',{faq_id:faqId,request_id:rid},undefined,()=>{if(v===generation)loading.textContent='连接暂时中断，正在重新连接…';}) : config.streaming ? await streamReply(path,payload,stage=>{
-        if(v!==generation)return;
+      const r=faqId ? await request(`/smart-bot/v1/sessions/${sessionId}/faq`,'POST',{faq_id:faqId,request_id:rid},undefined,()=>{if(v===generation)loading.textContent='连接暂时中断，正在重新连接…';},signal) : config.streaming ? await streamReply(path,payload,stage=>{
+        if(v!==generation||signal.aborted)return;
         const labels={reconnecting:'连接暂时中断，正在重新连接…',connected:'已连接，正在处理…',routing:'正在理解您的问题…',retrieving:'正在查询相关资料…',generating:'正在整理答案…',assembling:'正在附加配图与来源…',business:'正在查询业务信息…',clarifying:'正在确认您的问题…'};
         if(stage==='reconnecting')loading.hidden=false;
         loading.textContent=stage==='assembling'&&!loading.hidden?'正在加载相关图示…':(labels[stage] || '正在为您解答…');
       },delta=>{
-        if(v!==generation)return;
+        if(v!==generation||signal.aborted)return;
         loading.hidden=true;
         if(!live){live=message('assistant','');live.classList.add('streaming');}
         liveText+=delta;live.querySelector('.bubble').textContent=liveText;scroll();
       },metadata=>{
-        if(v!==generation)return;
+        if(v!==generation||signal.aborted)return;
         if(live&&metadata.citations?.length){live.querySelector('.sources')?.remove();renderSources(live,metadata.citations);}
         loading.hidden=!metadata.media_pending;
         if(metadata.media_pending){loading.textContent='正在加载相关图示…';transcript.append(loading);}
         scroll();
-      }) : await request(path,'POST',payload);
-      if (v!==generation) return;
+      },signal) : await request(path,'POST',payload,undefined,undefined,signal);
+      if (v!==generation || signal.aborted) return;
       const finished=message('assistant',r.answer,r);if(live){live.remove();live=null;finished.style.animation='none';}retry=null;clearStatus();activity();
     } catch(err) {
-      if (v===generation) notice(err.message+'（问题编号：'+rid+'）',()=>send(text,true,faqId));
+      if (v===generation && !signal.aborted) notice(err.message+'（问题编号：'+rid+'）',()=>send(text,true,faqId));
     } finally {
+      if (sendController===operation) sendController=null;
+      if (signal.aborted && v===generation) {
+        if(liveText && live){live.classList.remove('streaming');live=null;}
+        retry=null;
+        notice('已停止回答，可以继续提问。');
+      }
       live?.remove();loading.remove();if(v===generation) {setBusy(false);input.focus();scroll();}
     }
   }
@@ -658,6 +670,7 @@
   }
   function reset() {
     stopSync();explicitNew=false;
+    sendController?.abort();sendController=null;
     generation++;controller?.abort();controller=new AbortController();sessionId=null;initialized=false;retry=null;busy=false;
     if(transcript) transcript.replaceChildren();if(quick) quick.replaceChildren();if(sourcePane) {sourcePane.replaceChildren();sourcePane.hidden=true;}
     if(faqBox)faqBox.hidden=true;faqItems=[];
@@ -693,11 +706,34 @@
       if(busy) return;explicitNew=true;sessionId=null;retry=null;transcript.replaceChildren();message('assistant','新对话已开始。请问有什么可以帮您？');input.focus();
     };
     const historyButton=element('button','ghost','≡');historyButton.title='历史会话';historyButton.setAttribute('aria-label','历史会话');historyButton.onclick=historyPanel;
-    const minimize=element('button','ghost','—');minimize.title='收起';minimize.setAttribute('aria-label','收起客服');minimize.onclick=()=>close();if(config.layout==='iframe'&&!config.onClose)minimize.hidden=true;const resize=element('button','ghost','⛶');resize.type='button';
-    function resizeLabel(){resize.title=expanded?'还原窗口':'放大窗口';resize.setAttribute('aria-label',resize.title);resize.setAttribute('aria-pressed',String(expanded));resize.textContent=expanded?'⤢':'⛶';}
+    const minimize=element('button','ghost','—');minimize.title='收起';minimize.setAttribute('aria-label','收起客服');minimize.onclick=()=>close();if(config.layout==='iframe'&&!config.onClose)minimize.hidden=true;const resize=element('button','ghost','↗');resize.type='button';
+    function resizeLabel(){resize.title=expanded?'还原窗口':'放大窗口';resize.setAttribute('aria-label',resize.title);resize.setAttribute('aria-pressed',String(expanded));resize.textContent=expanded?'↙':'↗';}
     resizeLabel();resize.onclick=()=>{expanded=!expanded;if(config.layout==='iframe')config.onResize?.(expanded);else panel.classList.toggle('expanded',expanded);resizeLabel();};
     if(config.layout==='iframe'&&!config.onResize)resize.hidden=true;
-    actions.append(fresh,historyButton,resize,minimize);
+    const fullscreen=element('button','ghost','⛶');fullscreen.type='button';
+    function updateFullscreen(active){
+      fullscreen.title=active?'退出全屏':'全屏';
+      fullscreen.setAttribute('aria-label',fullscreen.title);
+      fullscreen.setAttribute('aria-pressed',String(active));
+      fullscreen.textContent=active?'⤢':'⛶';
+    }
+    function toggleFullscreen(){
+      const active=fullscreen.getAttribute('aria-pressed')==='true';
+      if(config.onFullscreen)config.onFullscreen(!active,expanded);
+      else if(config.layout==='iframe'){
+        const change=active?document.exitFullscreen?.():panel.requestFullscreen?.();
+        change?.then(()=>updateFullscreen(root.fullscreenElement===panel)).catch(()=>{});
+        return;
+      } else panel.classList.toggle('fullscreen',!active);
+      resize.hidden=!active || (config.layout==='iframe'&&!config.onResize);
+      updateFullscreen(!active);
+    }
+    if(config.layout==='iframe'&&!config.onFullscreen){
+      fullscreen.hidden=!document.fullscreenEnabled;
+      panel.addEventListener('fullscreenchange',()=>updateFullscreen(root.fullscreenElement===panel));
+    }
+    updateFullscreen(false);fullscreen.onclick=toggleFullscreen;
+    actions.append(fresh,historyButton,resize,fullscreen,minimize);
     header.append(title,actions);panel.append(header);
     transcript=element('div','body');transcript.setAttribute('role','log');transcript.setAttribute('aria-live','polite');panel.append(transcript);
     faqBox=element('div','faq-panel');faqBox.hidden=true;
@@ -707,13 +743,15 @@
     const composer=element('div','composer');quick=faqList;status=element('div','notice');status.setAttribute('role','status');status.hidden=true;
     const entry=element('div','entry');input=element('textarea');input.placeholder='输入您的问题…';input.maxLength=2000;input.setAttribute('aria-label','客服问题');
     input.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();send();}});
-    sendButton=element('button','send','发送');sendButton.type='button';sendButton.onclick=()=>send();entry.append(input,sendButton);
+    sendButton=element('button','send','发送');sendButton.type='button';sendButton.onclick=()=>send();stopButton=element('button','stop','停止回答');stopButton.type='button';stopButton.hidden=true;
+    stopButton.onclick=()=>{stopButton.disabled=true;sendController?.abort();};
+    entry.append(input,sendButton,stopButton);
     const foot=element('div','foot');foot.append(element('span','','内容由AI生成，请仔细甄别'));
     const human=element('button','human','联系人工');human.type='button';human.onclick=()=>send('转人工客服',false,null,'handoff');foot.append(human);
     composer.append(faqBox,status,entry,foot);panel.append(composer);
     sourcePane=element('div','source-pane');sourcePane.hidden=true;panel.append(sourcePane);root.append(panel);
     panel.addEventListener('pointerdown',activity);panel.addEventListener('keydown',e=>{
-      activity();if(e.key==='Escape'){e.preventDefault();if(!sourcePane.hidden)sourcePane.hidden=true;else close();}
+      activity();if(e.key==='Escape'){e.preventDefault();if(!sourcePane.hidden)sourcePane.hidden=true;else if(fullscreen.getAttribute('aria-pressed')==='true')toggleFullscreen();else close();}
     });
     document.body.append(host);
   }

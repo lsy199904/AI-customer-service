@@ -42,6 +42,7 @@
     });
     await getToken();
     window.SmartTITUAssistant.configure({apiBase:location.origin,layout:'iframe',getToken,
+      onFullscreen:parentOrigin?(fullscreen,expanded)=>tell('smarttitu:resize',{fullscreen,expanded}):null,
       onResize:parentOrigin?(expanded)=>tell('smarttitu:resize',{expanded}):null,
       onClose:parentOrigin?()=>tell('smarttitu:close'):null});
     panel.hidden=true;tell('smarttitu:ready');window.SmartTITUAssistant.open();
