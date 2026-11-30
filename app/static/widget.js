@@ -591,7 +591,6 @@
       if (signal.aborted && v===generation) {
         if(liveText && live){live.classList.remove('streaming');live=null;}
         retry=null;
-        notice('已停止回答，可以继续提问。');
       }
       live?.remove();loading.remove();if(v===generation) {setBusy(false);input.focus();scroll();}
     }
