@@ -871,3 +871,42 @@ def test_explicit_return_to_topic_reads_original_same_session_messages():
     lookup.assert_called_once_with('429')
     payload = json.loads(model.complete.call_args.args[0][-1]['content'])
     assert payload['older_messages'][0]['message_id'] == 'old-429'
+
+
+def test_one_turn_mode_only_uses_previous_exchange_and_guides_failed_references():
+    history = [
+        {'role': 'user', 'content': 'API 返回 429 怎么处理？'},
+        {'role': 'assistant', 'content': '先确认限流原因。'},
+        {'role': 'user', 'content': '28号调整星级权益，已订购服务什么时候生效？'},
+        {'role': 'assistant', 'content': '请查看星级权益生效规则。'},
+    ]
+    model, lookup = Mock(), Mock()
+    model.complete.return_value = plan(
+        'knowledge', 'followup', question='29号调整星级权益，已订购服务什么时候生效？',
+        context_reference='星级权益', context_index=0,
+    )
+    result = interpret(model, '29号呢？', history, lookup=lookup, single_turn=True)
+    payload = json.loads(model.complete.call_args.args[0][-1]['content'])
+    assert [item['content'] for item in payload['recent_messages']] == [item['content'] for item in history[-2:]]
+    assert not payload['older_user_topics']
+    assert result['kind'] == 'followup' and result['question'].startswith('29号')
+
+    model.complete.return_value = plan('knowledge', 'lookup', history_query='429')
+    assert interpret(model, '回到之前的429', history, lookup=lookup, single_turn=True)['kind'] == 'clarify'
+    lookup.assert_not_called()
+
+    model.complete.return_value = plan('knowledge', 'followup', question='429要重试吗？',
+                                       context_reference='429', context_index=0)
+    assert interpret(model, '那怎么办？', history, single_turn=True)['kind'] == 'clarify'
+    model.complete.reset_mock()
+    assert interpret(model, '不是', history, single_turn=True)['kind'] == 'clarify'
+    model.complete.assert_not_called()
+
+
+def test_one_turn_mode_uses_workflow_clarification_without_retrieval(service):
+    service.config.context_rounds = 1
+    sid = service.create(ACTOR, {})['session_id']
+    with patch.object(service, 'reserve_rag_quota', side_effect=AssertionError('clarification skips RAG')):
+        result = chat(service, sid, '不是', 'single-turn-correction')
+    assert result['reason'] == 'clarification'
+    assert '补充' in result['answer']

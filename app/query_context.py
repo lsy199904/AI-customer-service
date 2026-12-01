@@ -238,11 +238,16 @@ def add_older_messages(payload, messages):
     ]
 
 
-def interpret(model, question, history, diagnostics=None, *, lookup=None):
+def interpret(model, question, history, diagnostics=None, *, lookup=None, single_turn=False):
     """Resolve scope, current intent and the retrieval query in one contextual model call."""
     from .cost_metrics import purpose
     from .evidence_selection import _options
 
+    if single_turn:
+        history = history[-2:]
+        lookup = None
+        if re.fullmatch(r'(?:不是的?|不对|不对呀|不是这个|不是这个意思|答错了)[。！？!?，, ]*', question.strip()):
+            return single_turn_clarification(question)
     has_words = any(character.isalnum() for character in question)
     fragment = standalone_fragment(question)
     if not has_words or fragment:
@@ -262,6 +267,8 @@ def interpret(model, question, history, diagnostics=None, *, lookup=None):
     payload = {'current_question': question, 'recent_messages': recent,
                'older_user_topics': episode_topics(history, recent),
                'registered_flows': {key: value['title'] for key, value in GUIDED_FLOWS.items()}}
+    if single_turn:
+        payload['history_policy'] = '只可使用提供的上一轮问答。追问必须引用原文及其 index。上一轮无法确认对象时用 clarify，不使用 lookup。'
     explicit_recall = re.match(r'^(?:回到|继续聊)(?:刚才|之前|昨天|前天)?(?:的|那个)?(.{2,100})', question)
     if explicit_recall and lookup is not None:
         matches = lookup(explicit_recall[1].rstrip('。？?'))
@@ -345,6 +352,17 @@ def interpret(model, question, history, diagnostics=None, *, lookup=None):
                         )
                         continue
                     data.update(intent='knowledge',kind='independent',flow_id=None,subqueries=[])
+                if single_turn and data.get('kind') == 'lookup':
+                    return single_turn_clarification(question)
+                if (single_turn and data.get('kind') in {'followup', 'mixed'}
+                        and data.get('intent') in {'knowledge', 'image'}
+                        and not has_explicit_topic(question)):
+                    index = data.get('context_index')
+                    reference = data.get('context_reference')
+                    if not (type(index) is int and isinstance(reference, str) and reference.strip()
+                            and any(item['index'] == index and reference.strip() in item['content']
+                                    for item in payload['recent_messages'])):
+                        return single_turn_clarification(question)
                 if data.get('kind') != 'lookup':
                     return _validate_interpretation(data, question, history, payload)
                 if attempt or lookup is None or 'older_messages' in payload:
@@ -370,6 +388,12 @@ def interpret(model, question, history, diagnostics=None, *, lookup=None):
                     diagnostics.append({'stage':'classification_retry','reason':category})
     finally:
         _options.reset(token)
+
+
+def single_turn_clarification(question):
+    return {'intent': 'knowledge', 'kind': 'clarify', 'question': question,
+            'clarification': '您想继续问哪个业务或问题？请补充一下具体对象，我再帮您查询。',
+            'choices': []}
 
 
 def explicit_escalation(data, question, history):

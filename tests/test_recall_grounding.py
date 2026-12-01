@@ -31,7 +31,7 @@ class RecallGroundingTests(unittest.TestCase):
         from app.workflow import SupportWorkflow,Context
         workflow=object.__new__(SupportWorkflow)
         answer={'intent':'complaint','kind':'independent','question':'我要投诉','clarification':'','evidence':'我要投诉'}
-        workflow.service=SimpleNamespace(config=SimpleNamespace(mode='llm',min_similarity=.6),model=Mock(complete=Mock(return_value=json.dumps(answer))))
+        workflow.service=SimpleNamespace(config=SimpleNamespace(mode='llm',min_similarity=.6,context_rounds=20),model=Mock(complete=Mock(return_value=json.dumps(answer))))
         result=workflow.route({'question':'我要投诉，客服没有解决问题','history':[]},SimpleNamespace(context=Context()))
         self.assertEqual(result['intent'],'handoff')
         self.assertEqual(result['reason'],'complaint_handoff')

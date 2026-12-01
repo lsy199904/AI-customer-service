@@ -150,7 +150,8 @@ class SupportWorkflow:
                 def lookup(search):
                     runtime.context.check()
                     return self.service.lookup_context_history(state['actor'], state['session_id'], search)
-                interpretation = interpret(self.service.model, question, history, lookup=lookup)
+                interpretation = interpret(self.service.model, question, history, lookup=lookup,
+                                           single_turn=self.service.config.context_rounds == 1)
                 runtime.context.check()
                 intent = interpretation['intent']
                 complaint = intent == 'complaint'
