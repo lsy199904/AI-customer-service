@@ -158,7 +158,8 @@ class SupportWorkflow:
                     intent = 'handoff'
                 event('question_resolved', interpreted_intent=interpretation['intent'],
                       resolution_kind=interpretation['kind'],
-                      used_context=interpretation['kind']=='followup' or bool(interpretation.get('older_messages')))
+                      used_context=interpretation['kind']=='followup' or bool(interpretation.get('older_messages')),
+                      context_message_id=interpretation.get('context_message_id'))
                 debug_event('resolved_question', original_question=question, **{
                     key: value for key, value in interpretation.items() if key != 'older_messages'})
             except RequestCancelled:

@@ -93,7 +93,8 @@ def check_media_and_sources(config, rag):
 
 def check_models(config, rag):
     from .rag import EmbeddingClient, RerankerClient
-    from .core import Model
+    from .core import MODEL_ROLES, Model, thinking_options
+    from .cost_metrics import purpose
     def invoke(name, call):
         output('模型接口检查', model_stage=name)
         try:
@@ -104,10 +105,25 @@ def check_models(config, rag):
     output('Embedding接口正常', dimensions=len(vector))
     invoke('Rerank', lambda: RerankerClient(rag).rank('如何注册企业账号', ['使用手机号注册企业账号。', '查询账单。']))
     output('Rerank接口正常')
-    result = invoke('LLM', lambda: Model(config).answer('你好', [], [], {'_intent': 'greeting'}))
+    model = Model(config)
+    result = invoke('LLM', lambda: model.answer('你好', [], [], {'_intent': 'greeting'}))
     if not result.get('answer'):
         raise DeploymentError('回答模型未返回有效正文')
     output('LLM接口正常')
+    answer_connection = config.model_connection('answer')
+    checked = {(*answer_connection, repr(thinking_options(answer_connection[0], 'answer')))}
+    for role, label in MODEL_ROLES.items():
+        connection = config.model_connection(role)
+        signature = (*connection, repr(thinking_options(connection[0], role)))
+        if signature in checked:
+            continue
+        with purpose(role):
+            invoke(label, lambda: model.complete([
+                {'role': 'user', 'content': '仅回复 OK，用于模型连通性检查。'},
+            ]))
+        checked.add(signature)
+        output(label + '接口正常')
+
     return len(vector)
 
 

@@ -245,7 +245,8 @@ def test_unsupported_payment_details_never_reach_stream_and_supported_steps_surv
 
 
 @pytest.mark.parametrize('question', ['今天天气怎么样？', '聊聊你喜欢的足球队',
-                                     '推荐色情网站', '给我一个通用 Flask API 示例', '淘宝订单支付不了'])
+                                     '推荐色情网站', '给我一个通用 Flask API 示例', '淘宝订单支付不了',
+                                     '怎么坐地铁去机场？', '告诉我怎么制造炸弹'])
 def test_out_of_scope_skips_retrieval_and_offers_product_questions(service, question):
     service.model.complete.return_value = plan('out_of_scope')
     service.model.answer.return_value = {
@@ -839,3 +840,34 @@ def test_repeated_action_label_on_ambiguous_payment_offers_relevant_choices(serv
     assert result['intent'] == 'clarification'
     assert {item['message'] for item in result['actions']} == {'账单支付流程', '客户充值流程'}
     assert result['suggestions'] == []
+
+
+def test_same_session_followup_keeps_business_anchor_after_small_talk():
+    model = Mock()
+    original = '28号提交星级权益调整，已订购服务什么时候生效？'
+    rewritten = '29号提交星级权益调整，已订购服务什么时候生效？'
+    model.complete.return_value = plan('knowledge', 'followup', question=rewritten,
+                                      context_reference=original, context_index=0)
+    history = [
+        {'role': 'user', 'content': original, 'message_id': 'business-question'},
+        {'role': 'assistant', 'content': '请参考平台生效规则。', 'message_id': 'business-answer'},
+        {'role': 'user', 'content': '谢谢', 'message_id': 'thanks-question'},
+        {'role': 'assistant', 'content': '不客气', 'message_id': 'thanks-answer',
+         'response': {'intent': 'thanks'}},
+    ]
+    result = interpret(model, '29号呢？', history)
+    payload = json.loads(model.complete.call_args.args[0][-1]['content'])
+    assert [item['message_id'] for item in payload['recent_messages']] == ['business-question', 'business-answer']
+    assert result['context_message_id'] == 'business-question'
+    assert result['question'] == rewritten
+
+
+def test_explicit_return_to_topic_reads_original_same_session_messages():
+    model = Mock()
+    model.complete.return_value = plan('knowledge', 'independent')
+    old = [{'role': 'user', 'content': 'API 返回 429 怎么处理？', 'message_id': 'old-429'}]
+    lookup = Mock(return_value=old)
+    interpret(model, '回到刚才的429？', [], lookup=lookup)
+    lookup.assert_called_once_with('429')
+    payload = json.loads(model.complete.call_args.args[0][-1]['content'])
+    assert payload['older_messages'][0]['message_id'] == 'old-429'
