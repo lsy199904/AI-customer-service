@@ -17,6 +17,14 @@ PROMPT='''【角色与范围】你是 SmartTITU 知识证据裁判，仅评估�
 【输出契约】输出 JSON：{"evidence":[{"id":"候选ID","support":"direct或partial","quote":"候选正文中的连续原文片段","reason":"简短说明该片段为何支持所问事项"}]}。
 按直接支持程度排序，最多选择指定 limit 条。quote 必须逐字摘自候选正文，长度1至96字，reason不超过60字。不选无关资料；没有支持时返回空数组。不写客户答案。'''
 
+def proxy_troubleshooting_for_general_401(question, row):
+    """Keep proxy-specific credentials out of generic public API troubleshooting."""
+    proxy = re.compile(r'aihub[ -]?cli|本地代理', re.I)
+    return bool(re.search(r'(?<!\d)401(?!\d)', question)
+                and not proxy.search(question)
+                and proxy.search(row.get('title', '')))
+
+
 def example_only_for_execution(question, row):
     """Reject SDK tool examples as evidence of live execution, without blocking tutorials."""
     title = row.get('title', '')

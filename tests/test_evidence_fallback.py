@@ -92,3 +92,13 @@ def test_invalid_model_output_uses_same_safe_fallback(raw):
     selector=EvidenceSelector(Mock(complete=Mock(return_value=raw)))
     with pytest.raises(ValueError):selector('如何创建和管理API KEY',candidates(),2)
     assert fallback_evidence('如何创建和管理API KEY',candidates(),2)[0][0]['row']['id']=='api-management'
+
+
+def test_generic_401_excludes_proxy_troubleshooting():
+    from app.evidence_selection import proxy_troubleshooting_for_general_401
+
+    proxy = {'title': 'aihub-cli 本地代理－401 错误怎么办'}
+    public_api = {'title': 'API 认证失败 authentication_error（401）'}
+    assert proxy_troubleshooting_for_general_401('调用接口返回 401 怎么办？', proxy)
+    assert not proxy_troubleshooting_for_general_401('调用接口返回 401 怎么办？', public_api)
+    assert not proxy_troubleshooting_for_general_401('aihub-cli 返回 401 怎么办？', proxy)
