@@ -1,5 +1,7 @@
 # K8s dev 原生 YAML：数据库/Milvus 初始化与 App 发布
 
+首次部署或轮换凭据时，从受控位置提供 `20-secret.yml`，在目标命名空间创建或更新 `titu-assistant-secret`。包含实际值的文件保存在 Git 之外。
+
 发布顺序固定为：
 
 ```text

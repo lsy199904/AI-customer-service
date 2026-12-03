@@ -1,5 +1,7 @@
 # Postgres On Kubernetes
 
+执行以下命令前，从受控位置提供 `01-postgres-secret.yaml`。包含实际值的文件保存在 Git 之外。
+
 ## 前置依赖 
 
 已经部署 cnpg-operator

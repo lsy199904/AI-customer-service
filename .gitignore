@@ -37,3 +37,8 @@ gen
 #
 .Trash-0
 .workbuddy
+
+# Deployment credentials are managed outside Git.
+/deploy/k8s/dev/20-secret.yml
+/deploy/k8s/uat/20-secret.yml
+/deploy/k8s/dev/infra/postgres/01-postgres-secret.yaml
