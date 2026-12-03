@@ -3,8 +3,24 @@
   const embedded=window.parent!==window;
   const panel=document.getElementById('connection'),status=document.getElementById('status');
   const identityParams=new URLSearchParams(location.search);
-  const userId=identityParams.get('userId')||'',userName=identityParams.get('userName')||'';
+  const userId=(identityParams.get('userId')||'').trim(),userName=identityParams.get('userName')||'';
   let parentOrigin=null,token='',expires=0,pending=null;
+  const draftKey='smarttitu:login-question:'+ (identityParams.get('parent_origin')||location.origin);
+  function requestAuthentication(action,question){
+    try {sessionStorage.setItem(draftKey,JSON.stringify({question,expires:Date.now()+15*60*1000}));}
+    catch { /* Some browsers restrict storage in embedded frames. */ }
+    if(parentOrigin)tell('smarttitu:auth-required',{action});
+    else window.open('https://console.smarttitu.cn/',embedded?'_top':'_self');
+  }
+  function takeQuestionDraft(){
+    try {
+      const value=sessionStorage.getItem(draftKey);
+      if(!value)return '';
+      sessionStorage.removeItem(draftKey);
+      const draft=JSON.parse(value);
+      return draft.expires>Date.now()&&typeof draft.question==='string'?draft.question.slice(0,2000):'';
+    } catch {return '';}
+  }
   function tell(type,data={}){if(parentOrigin)window.parent.postMessage({type,...data},parentOrigin);}
   async function getToken({forceRefresh=false}={}){
     if(!forceRefresh&&token&&Date.now()<expires-60000)return token;
@@ -42,6 +58,8 @@
     });
     await getToken();
     window.SmartTITUAssistant.configure({apiBase:location.origin,layout:'iframe',getToken,
+      faqOnly:!userId,onAuthenticationRequired:userId?null:requestAuthentication,
+      takeQuestionDraft:userId?takeQuestionDraft:null,
       onFullscreen:parentOrigin?(fullscreen,expanded)=>tell('smarttitu:resize',{fullscreen,expanded}):null,
       onResize:parentOrigin?(expanded)=>tell('smarttitu:resize',{expanded}):null,
       onClose:parentOrigin?()=>tell('smarttitu:close'):null});

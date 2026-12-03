@@ -1,7 +1,7 @@
 'use strict';
 const vm=require('vm'),fs=require('fs'),assert=require('assert');
 const flush=()=>new Promise(resolve=>setImmediate(resolve));
-async function setup({enabled=true,parent='https://portal.example',blocked=false,userId='',userName=''}={}){
+async function setup({enabled=true,parent='https://portal.example',blocked=false,userId='',userName='',storage=new Map()}={}){
  let calls=[],messages=[],configured,opened=0,listener,clock=1000;
  const winParent={postMessage:(...x)=>messages.push(x)};
  const window={parent:winParent,addEventListener:(_,fn)=>listener=fn,
@@ -10,9 +10,10 @@ async function setup({enabled=true,parent='https://portal.example',blocked=false
  const context={window,document:{getElementById:id=>id==='connection'?panel:status},URL,URLSearchParams,
    location:{origin:'https://assistant.example',search:'?'+new URLSearchParams({...(parent?{parent_origin:parent}:{}),...(userId?{userId,userName}:{})}).toString()},
    Date:{now:()=>clock},AbortSignal:{timeout:()=>({})},
+   sessionStorage:{setItem:(key,value)=>storage.set(key,value),getItem:key=>storage.get(key),removeItem:key=>storage.delete(key)},
    fetch:async(url,options)=>{calls.push([url,options]);
      if(url==='/smart-bot/widget/config')return {ok:true,json:async()=>({anonymous_widget_enabled:enabled,frame_origins:['https://portal.example']})};
-     assert.equal(url,userId?'/smart-bot/widget/account-auth':'/smart-bot/widget/anonymous-auth');assert.equal(options.method,'POST');assert.equal(options.body,JSON.stringify(userId?{userId,userName}:{}));
+     assert.equal(url,userId.trim()?'/smart-bot/widget/account-auth':'/smart-bot/widget/anonymous-auth');assert.equal(options.method,'POST');assert.equal(options.body,JSON.stringify(userId.trim()?{userId:userId.trim(),userName}:{}));
      assert.equal(options.headers['Content-Type'],'application/json');
      return {ok:!blocked,json:async()=>blocked?{error:{message:'blocked'}}:{token:'signed-token',expires_in:3600}};
    }};
@@ -21,7 +22,18 @@ async function setup({enabled=true,parent='https://portal.example',blocked=false
  return {calls,messages,configured,status,opened,expire:()=>clock+=3600*1000,listener};
 }
 (async()=>{
- const x=await setup();assert.equal(x.opened,1);assert(x.configured);
+ const draft=new Map();
+ const x=await setup({storage:draft});assert.equal(x.opened,1);assert(x.configured);
+ assert.equal(x.configured.faqOnly,true);
+ x.configured.onAuthenticationRequired('login','开票怎么申请？');
+ assert.deepStrictEqual(JSON.parse(JSON.stringify(x.messages.at(-1))),
+   [{type:'smarttitu:auth-required',action:'login'},'https://portal.example']);
+ const signedIn=await setup({userId:'user-001',storage:draft});
+ assert.equal(signedIn.configured.faqOnly,false);
+ assert.equal(signedIn.configured.takeQuestionDraft(),'开票怎么申请？');
+ assert.equal(signedIn.configured.takeQuestionDraft(),'');
+ const blank=await setup({userId:'  '});
+ assert.equal(blank.configured.faqOnly,true);
  assert(!x.messages.some(([m])=>m.type==='smarttitu:token-request'));
  assert.equal(await x.configured.getToken(),'signed-token');assert.equal(x.calls.length,2);
  await x.configured.getToken({forceRefresh:true});assert.equal(x.calls.length,3);

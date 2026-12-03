@@ -3,10 +3,10 @@
   if(window.SmartTITUAnonymousEmbed)return;
   const script=document.currentScript,base=new URL(script.src).origin;
   const params=new URL(script.src).searchParams;
-  let identity={userId:params.get('userId')||'',userName:params.get('userName')||''};
+  let identity={userId:(params.get('userId')||'').trim(),userName:params.get('userName')||''};
   function frameURL(){const url=new URL(base+'/smart-bot/chatbot/anonymous');url.searchParams.set('parent_origin',location.origin);
     if(identity.userId){url.searchParams.set('userId',identity.userId);url.searchParams.set('userName',identity.userName);}return url.href;}
-  function setIdentity(value={}){identity={userId:String(value.userId||''),userName:String(value.userName||'')};
+  function setIdentity(value={}){identity={userId:String(value.userId||'').trim(),userName:String(value.userName||'')};
     if(frame){ready=false;frame.src=frameURL();}}
   let host,frame,button,opened=false,ready=false,generation=0;
   function post(type){if(ready)frame.contentWindow.postMessage({type},base);}
@@ -18,6 +18,10 @@
     const data=event.data;if(!data||typeof data!=='object')return;
     if(data.type==='smarttitu:ready'){ready=true;}
     else if(data.type==='smarttitu:close')close();
+    else if(data.type==='smarttitu:auth-required'&&!identity.userId&&['login','register'].includes(data.action)){
+      const request=new CustomEvent('smarttitu:auth-required',{cancelable:true,detail:{action:data.action}});
+      if(window.dispatchEvent(request))location.assign('https://console.smarttitu.cn/');
+    }
     else if(data.type==='smarttitu:resize' && typeof data.expanded==='boolean'){
       const fullscreen=data.fullscreen===true;
       frame.style.right=fullscreen?'0':'16px';

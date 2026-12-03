@@ -9,7 +9,10 @@
     onClose: null,
     onResize: null,
     onFullscreen: null,
-    getToken: null
+    getToken: null,
+    faqOnly: false,
+    onAuthenticationRequired: null,
+    takeQuestionDraft: null
   };
   let host, root, panel, launcher, transcript, input, sendButton, stopButton, quick, status, sourcePane, faqBox, faqList, faqSwap;
   const windowId='window-'+(crypto.randomUUID?.() || Date.now()+'-'+Math.random().toString(36).slice(2));
@@ -529,11 +532,12 @@
       transcript.append(element('div','welcome-label','SMARTTITU · 企业智能服务'));
       message('assistant',boot.welcome);
       renderHistory(history);
-      if(!faqItems.length){faqBox.hidden=false;
+      if(!faqItems.length&&!config.faqOnly){faqBox.hidden=false;
       (boot.quick_questions || []).forEach(q => {
         const b=element('button','',q);b.type='button';b.onclick=()=>send(q);quick.append(b);
       });
       }
+      if(!input.value&&config.takeQuestionDraft) input.value=config.takeQuestionDraft()||'';
       initialized=true;activity();watchSync(version);return true;
     } catch (err) {
       if (version !== generation) return;
@@ -546,18 +550,40 @@
     controller?.abort();controller=new AbortController();const v=++generation;
     return initialize(v);
   }
+  function showAuthenticationGuide(text) {
+    clearStatus();
+    transcript.querySelector('.authentication-guide')?.remove();
+    const row=message('assistant','登录后即可继续提问。');
+    row.classList.add('authentication-guide');
+    const group=element('div','assistant-actions');
+    group.setAttribute('aria-label','登录或注册');
+    for(const [action,label] of [['login','登录'],['register','注册']]) {
+      const button=element('button','',label);
+      button.type='button';
+      button.onclick=()=>config.onAuthenticationRequired?.(action,input.value.trim()||text);
+      group.append(button);
+    }
+    row.append(group);
+    scroll();
+  }
   async function send(value, retrying=false, faqId=null, clientAction=null) {
     if(retrying && retry)clientAction=retry.clientAction || null;
     const text=(value ?? input.value).trim();
     if (!text || busy) return;
     if (!initialized) { notice('请先完成客服连接。',()=>refresh());return; }
     if (text.length>2000) { notice('问题不能超过2000字');return; }
+    if (config.faqOnly&&!faqId) {
+      input.value=text;
+      showAuthenticationGuide(text);
+      return;
+    }
     const v=generation, operation=new AbortController(), signal=operation.signal;
     sendController=operation;setBusy(true);clearStatus();activity();
     const rid=retrying && retry?.text===text && (retry?.faqId||null)===faqId ? retry.id : ('msg-'+(crypto.randomUUID?.() || Date.now()+'-'+Math.random().toString(36).slice(2)));
     localRequestId=rid;explicitNew=false;
     if (!retrying) message('user',text);
-    input.value='';retry={text,id:rid,faqId,clientAction};
+    if(!faqId)input.value='';
+    retry={text,id:rid,faqId,clientAction};
     let live=null,liveText='';
     const loading=element('div','loading','正在为您解答…');transcript.append(loading);scroll();
     try {
@@ -755,7 +781,7 @@
     stopButton.onclick=()=>{stopButton.disabled=true;sendController?.abort();};
     entry.append(input,sendButton,stopButton);
     const foot=element('div','foot');foot.append(element('span','','内容由AI生成，请仔细甄别'));
-    const human=element('button','human','联系人工');human.type='button';human.onclick=()=>send('转人工客服',false,null,'handoff');foot.append(human);
+    const human=element('button','human','联系人工');human.type='button';human.hidden=config.faqOnly;human.onclick=()=>send('转人工客服',false,null,'handoff');foot.append(human);
     composer.append(faqBox,status,entry,foot);panel.append(composer);
     sourcePane=element('div','source-pane');sourcePane.hidden=true;panel.append(sourcePane);root.append(panel);
     panel.addEventListener('pointerdown',activity);panel.addEventListener('keydown',e=>{
