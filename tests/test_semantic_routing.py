@@ -32,7 +32,7 @@ class SemanticRoutingTests(unittest.TestCase):
     def test_route_uses_model_even_for_unmatched_recall_wording(self):
         from app.workflow import SupportWorkflow,Context
         workflow=object.__new__(SupportWorkflow)
-        workflow.service=SimpleNamespace(config=SimpleNamespace(mode='llm',min_similarity=.6),model=self.model('history'))
+        workflow.service=SimpleNamespace(config=SimpleNamespace(mode='llm',min_similarity=.6,context_rounds=20),model=self.model('history'))
         values=workflow.route({'question':'概括一下咱们聊到现在的事情','history':[]},SimpleNamespace(context=Context()))
         self.assertEqual(values['intent'],'history')
         self.assertEqual(values['interpretation']['kind'],'independent')
@@ -40,7 +40,7 @@ class SemanticRoutingTests(unittest.TestCase):
     def test_parse_failure_preserves_original_without_old_topic(self):
         from app.workflow import SupportWorkflow,Context
         workflow=object.__new__(SupportWorkflow)
-        workflow.service=SimpleNamespace(config=SimpleNamespace(mode='llm',min_similarity=.6),model=Mock(complete=Mock(return_value='bad json')),knowledge=SimpleNamespace(rows={}))
+        workflow.service=SimpleNamespace(config=SimpleNamespace(mode='llm',min_similarity=.6,context_rounds=20),model=Mock(complete=Mock(return_value='bad json')),knowledge=SimpleNamespace(rows={}))
         q='API Key如何创建'
         with patch('app.assistance.plan',return_value={}):
             values=workflow.route({'question':q,'history':[{'role':'user','content':'开票'}]},SimpleNamespace(context=Context()))

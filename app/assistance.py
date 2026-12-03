@@ -77,28 +77,6 @@ def is_active_guide_control(question, history):
                 and (GUIDE_CONTROLS[question]!=-1 or step>0))
 
 
-def supported_flow_choices(question, rows):
-    """Offer relevant active chapters when intent classification is unavailable."""
-    query = set(terms(question))
-    options = available(rows)
-    matched = {
-        word for key in options
-        for word in terms(FLOWS[key]['title'])
-        if word in query
-    }
-    if not matched:
-        return []
-    scored = []
-    for key, row in options.items():
-        vocabulary = terms(row['content'])
-        title_words = set(terms(FLOWS[key]['title']))
-        strength = sum(vocabulary.count(word) for word in matched)
-        if strength >= 2 or title_words & matched:
-            scored.append((strength, len(title_words & matched), key))
-    scored.sort(reverse=True)
-    return [FLOWS[key]['title'] for _,_,key in scored[:2]]
-
-
 def guide_state(key,index,row,status='active',notice=None):
     flow=FLOWS[key]
     return {'flow_id':key,'title':flow['title'],'step':index,'total':len(flow['stages']),

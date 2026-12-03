@@ -35,7 +35,7 @@ class PublicLinks:
     @staticmethod
     def image(url):return isinstance(url,str) and bool(re.fullmatch(r'/media/[a-zA-Z0-9][a-zA-Z0-9_.-]*\.(?:png|jpg|jpeg|webp|gif)',url))
     def response(self,result):
-        result=dict(result);result['answer']=self.clean(result.get('answer',''))
+        result=dict(result);result.pop('_context_query',None);result['answer']=self.clean(result.get('answer',''))
         result['images']=[dict(r) for r in result.get('images',[]) if self.image(r.get('url'))]
         return result
 

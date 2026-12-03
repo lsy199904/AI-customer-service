@@ -33,7 +33,8 @@ class ContextTimeoutTests(unittest.TestCase):
                 with patch.object(service,'reserve_rag_quota',side_effect=AssertionError('must not retrieve')):
                     result=service.chat(actor,sid,{'message':'那这个额度可以多次申请吗？','request_id':'timeout-subjectless-second'})
                 self.assertEqual(result['reason'],'context_unavailable')
-                self.assertIn('请稍后重试',result['answer'])
+                self.assertEqual(result['actions'],[])
+                self.assertIn('补充具体对象',result['answer'])
                 self.assertNotIn('无法回答',result['answer'])
                 self.assertEqual(result['citations'],[])
                 self.assertEqual(len(service.context_history(actor,sid)),4)
@@ -50,6 +51,7 @@ class ContextTimeoutTests(unittest.TestCase):
                 with patch.object(service,'reserve_rag_quota',side_effect=AssertionError('must not retrieve')):
                     result=service.chat(actor,sid,{'message':'那这个额度可以多次申请吗？','request_id':'resolution-subjectless-second'})
                 self.assertEqual(result['reason'],'context_unavailable')
+                self.assertEqual(result['actions'],[])
                 self.assertEqual(result['citations'],[])
             finally:service.close()
 

@@ -504,8 +504,8 @@ def test_every_registered_choice_skips_reclassification(service, flow_id):
 def test_every_guided_flow_stays_on_its_own_steps(service, flow_id):
     flow = GUIDED_FLOWS[flow_id]
     sid = service.create(ACTOR, {})['session_id']
-    service.model.complete.return_value = plan('guide')
-    service.model.answer.side_effect = evidence_answer
+    service.model.complete.side_effect = TimeoutError('guide controls work during model outage')
+    service.model.answer.side_effect = AssertionError('use registered stage evidence')
     result = chat(service, sid, '分步指导：' + flow['title'], 'start-guided-flow')
     assert result['guidance']['flow_id'] == flow_id and result['guidance']['step'] == 0
     service.model.complete.side_effect = AssertionError('guide control reclassified')
@@ -525,7 +525,7 @@ def test_every_guided_flow_stays_on_its_own_steps(service, flow_id):
         assert backed['guidance']['step'] == len(flow['stages']) - 2
         ended = chat(service, sid, '结束指导', 'guide-step-end')
         assert ended['guidance']['status'] == 'ended'
-    service.model.complete.assert_called_once()
+    service.model.complete.assert_not_called()
 
 
 def test_new_conditions_take_precedence_and_numeric_guard_is_enforced():
@@ -910,3 +910,61 @@ def test_one_turn_mode_uses_workflow_clarification_without_retrieval(service):
         result = chat(service, sid, '不是', 'single-turn-correction')
     assert result['reason'] == 'clarification'
     assert '补充' in result['answer']
+
+
+@pytest.mark.parametrize('question,expected', [
+    ('预付费客户充值后怎么开票？', '预付费客户充值后怎么开票？'),
+    ('我们其实是后付费，按账单怎么开？', '我们其实是后付费，按账单怎么开票？'),
+])
+@pytest.mark.parametrize('failure', [True, False])
+def test_explicit_invoice_question_skips_unrelated_flow_choices(service, question, expected, failure):
+    sid = service.create(ACTOR, {})['session_id']
+    if failure:
+        service.model.complete.side_effect = TimeoutError
+    else:
+        service.model.complete.return_value = plan('knowledge', 'clarify',
+            clarification='您想了解哪个业务流程？', choices=['invoice','recharge'])
+    with patch('app.chains.retrieve', return_value={'evidence': [], 'retrieval': {'matched': False, 'hits': []}}) as retrieve_mock:
+        result = chat(service, sid, question, 'explicit-invoice-question')
+    assert retrieve_mock.call_args.args[1] == expected
+    assert result['reason'] != 'clarification'
+    assert all(item['type'] != 'clarify' for item in result['actions'])
+
+
+def test_multi_turn_retains_last_resolved_topic_when_retrieval_fails(service):
+    sid = service.create(ACTOR, {})['session_id']
+    service.model.complete.return_value = plan('knowledge')
+    initial = '提前开票最高多少？'
+    followup = '最高2万那次超了还能再开吗？'
+    rewritten = '提前开票超过最高2万后还能再次开票吗？'
+    with patch('app.chains.retrieve', side_effect=RuntimeError('retrieval offline')):
+        first = chat(service, sid, initial, 'initial-invoice-topic')
+        assert first['reason'] == 'retrieval_unavailable'
+        service.model.complete.return_value = plan('knowledge', 'followup', question=rewritten,
+            context_reference=initial, context_index=0)
+        second = chat(service, sid, followup, 'followup-invoice-amount')
+        assert second['reason'] == 'retrieval_unavailable'
+        payload = json.loads(service.model.complete.call_args.args[0][-1]['content'])
+        assert payload['current_business_context']['query'] == initial
+        service.model.complete.return_value = plan('knowledge', 'clarify', clarification='您想确认哪次开票？')
+        chat(service, sid, '那还能申请吗？', 'continue-invoice-topic')
+    payload = json.loads(service.model.complete.call_args.args[0][-1]['content'])
+    assert payload['current_business_context']['query'] == rewritten
+    for item in service.history(ACTOR, sid)['items']:
+        assert '_context_query' not in (item['response'] or {})
+
+
+def test_colloquial_invoice_followup_retries_when_rewrite_changes_the_amount():
+    question = '最高2万那次超了还能再开吗？'
+    previous = '提前开票最高多少？'
+    model = Mock()
+    model.complete.side_effect = [
+        plan('knowledge', 'followup', question='超过20000元还能再次提前开票吗？',
+             context_reference='提前开票', context_index=0),
+        plan('knowledge', 'followup', question='提前开票超过最高2万后还能再次申请吗？',
+             context_reference='提前开票', context_index=0),
+    ]
+    result = interpret(model, question, [{'role': 'user', 'content': previous}])
+    assert result['question'] == '提前开票超过最高2万后还能再次申请吗？'
+    retry = json.loads(model.complete.call_args_list[-1].args[0][-1]['content'])
+    assert '逐字保留本轮金额和日期' in retry['routing_feedback']

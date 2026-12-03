@@ -779,6 +779,11 @@ class Service:
                 'handoff':state['intent']=='handoff','contact':self.contact() if state['intent']=='handoff' else None,'created_at':time.time()}
             if faq is not None:result.update(faq_id=faq_id,faq_version=self.faq.version)
             result=PublicLinks().response(result)
+            stored_result = dict(result)
+            interpretation = state.get('interpretation', {})
+            if (state['intent'] == 'knowledge' and interpretation.get('intent') == 'knowledge'
+                    and interpretation.get('kind') in {'independent', 'followup'}):
+                stored_result['_context_query'] = interpretation['question']
             event('response_persist_started')
             try:
                 with self.lock, self.db:
@@ -786,7 +791,7 @@ class Service:
                         (str(uuid.uuid4()),sid,rid,'user',question,
                          json.dumps({'client_action':client_action}) if client_action else '{}',result['created_at']))
                     self.db.execute('INSERT INTO messages(id,session,request_id,role,content,payload,created) VALUES(?,?,?,?,?,?,?)',
-                        (result['message_id'],sid,rid,'assistant',answer,json.dumps(result,ensure_ascii=False),result['created_at']))
+                        (result['message_id'],sid,rid,'assistant',answer,json.dumps(stored_result,ensure_ascii=False),result['created_at']))
                     self.db.execute('UPDATE sessions SET updated=? WHERE id=?',(result['created_at'],sid))
                     if key:self.db.execute('INSERT INTO workflow_runs VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET status=excluded.status,updated=excluded.updated',(key,sid,rid,'complete',result['created_at'],result['created_at']))
             except Exception as error:

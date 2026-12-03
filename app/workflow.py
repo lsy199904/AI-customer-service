@@ -133,11 +133,15 @@ class SupportWorkflow:
         interpretation = {}
         complaint = False
         from .assistance import FLOWS,is_active_guide_control
+        from .query_context import explicit_billing_query
         explicit_guide_control=is_active_guide_control(question,history)
         named_flow = next((key for key, flow in FLOWS.items() if question.rstrip('？?。') == flow['title']), None)
+        guide_start = next((key for key, flow in FLOWS.items()
+                            if question == '分步指导：' + flow['title']), None)
+        billing_query = explicit_billing_query(question) if semantic else None
         if state.get('client_action') == 'handoff':
             intent = 'handoff'
-        elif explicit_guide_control:
+        elif explicit_guide_control or guide_start:
             intent = 'guide'
         elif named_flow:
             intent = 'knowledge'
@@ -153,6 +157,8 @@ class SupportWorkflow:
                 interpretation = interpret(self.service.model, question, history, lookup=lookup,
                                            single_turn=self.service.config.context_rounds == 1)
                 runtime.context.check()
+                if billing_query and interpretation['intent'] in ('knowledge', 'guide') and not interpretation.get('subqueries'):
+                    interpretation = {'intent':'knowledge','question':billing_query,'kind':'independent'}
                 intent = interpretation['intent']
                 complaint = intent == 'complaint'
                 if complaint:
@@ -167,10 +173,18 @@ class SupportWorkflow:
                 raise
             except Exception as error:
                 event('question_resolution_unavailable', level='WARNING', **error_fields(error))
-                from .query_context import standalone_fragment
+                from .query_context import dependent, standalone_fragment
                 unclear = standalone_fragment(question) or not any(character.isalnum() for character in question)
                 intent = 'unclear_input' if unclear else 'context_unavailable'
                 interpretation = {'question':question,'kind':'unavailable'}
+                if billing_query:
+                    intent = 'knowledge'
+                    interpretation = {'intent':intent,'question':billing_query,'kind':'independent'}
+                elif self.service.config.context_rounds > 1 and dependent(question):
+                    intent = 'knowledge'
+                    interpretation = {'intent':intent,'question':question,'kind':'clarify','choices':[],
+                                      'reason':'context_unavailable',
+                                      'clarification':'您是想继续问前面的哪项业务？请补充具体对象或遇到的情况，我再帮您查。'}
         elif not any(character.isalnum() for character in question):
             intent = 'unclear_input'
         else:
@@ -209,21 +223,12 @@ class SupportWorkflow:
             if len(choices) == 2:
                 values.update(intent='knowledge',retrieval_failed=False,
                               assistance={'kind':'clarify','answer':'您遇到的是账单支付，还是充值时支付不了？','choices':choices})
-        if intent == 'context_unavailable' and not values['assistance']:
-            from .assistance import supported_flow_choices
-            try:
-                choices=supported_flow_choices(question,self.service.knowledge.rows.values())
-            except Exception as error:
-                event('assistance_unavailable',level='WARNING',**error_fields(error))
-                choices=[]
-            if choices:
-                values.update(intent='knowledge',retrieval_failed=False,
-                              assistance={'kind':'clarify','answer':'您想了解下面哪个业务流程？','choices':choices})
         if not values['assistance'] and interpretation.get('kind') == 'clarify' and intent in ('knowledge','image','guide'):
             from .assistance import FLOWS,available
             flows = available(self.service.knowledge.rows.values()) if interpretation['choices'] else {}
             choices = list(dict.fromkeys(FLOWS[key]['title'] for key in interpretation['choices'] if key in flows))
-            values['assistance']={'kind':'clarify','answer':interpretation['clarification'],'choices':choices}
+            values['assistance']={'kind':'clarify','answer':interpretation['clarification'],'choices':choices,
+                                  'reason':interpretation.get('reason','clarification')}
         elif not values['assistance'] and (intent == 'guide' or (not semantic and intent in ('knowledge','thanks'))):
             from .assistance import plan
             from .query_context import guidance_history
@@ -232,7 +237,7 @@ class SupportWorkflow:
                 values['assistance']=plan(question,guide_history,list(self.service.knowledge.rows.values()))
             except Exception as error:
                 event('assistance_unavailable',level='WARNING',**error_fields(error))
-        if explicit_guide_control and not values['assistance']:
+        if (explicit_guide_control or guide_start) and not values['assistance']:
             values['assistance']={'kind':'clarify','answer':'当前流程资料暂不可用，请稍后重试。','choices':[]}
         if intent == 'guide':
             values['intent'] = 'knowledge'
@@ -336,7 +341,7 @@ class SupportWorkflow:
                                          'parts':[{'question':part['question'],'matched':bool(part['evidence_indexes'])} for part in parts]}}
                 query=state.get('assistance',{}).get('query') or resolution['question']
                 if self.service.config.retrieval_backend!='semantic' and resolution['kind']=='independent':query=retrieval_query(query,[])
-                if state.get('explicit_guide_control') and assistance.get('kind')=='guide':
+                if (state.get('explicit_guide_control') or state['question'].startswith('分步指导：')) and assistance.get('kind')=='guide':
                     direct=self._flow_evidence(assistance['guidance']['flow_id'],query)
                     if direct:
                         return direct
@@ -369,12 +374,6 @@ class SupportWorkflow:
                 if not found['evidence'] and not assistance.get('query'):
                     if flow_id and (direct:=self._flow_evidence(flow_id,resolved)):
                         return direct
-                    if resolution.get('recovered_action'):
-                        from .assistance import supported_flow_choices
-                        choices=supported_flow_choices(resolved,self.service.knowledge.rows.values())
-                        if choices:
-                            return {'clarification':'您遇到的是下面哪种情况？选一下，我再给您对应的操作指引。',
-                                    'choices':choices}
                 found['retrieval'].setdefault('query',resolved)
                 return found
             found=run(retrieve_current,self.service.config.retrieval_timeout)

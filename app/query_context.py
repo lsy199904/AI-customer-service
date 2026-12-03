@@ -48,9 +48,22 @@ def has_explicit_topic(question):
         question,re.I))
 
 
+def explicit_billing_query(question):
+    """Resolve an explicit invoice question without using an older payment subject."""
+    if not re.search(r'预付费|后付费|充值后|按账单', question):
+        return None
+    if not re.search(r'怎么|如何|怎样|在哪|能否|可以|多少|几次', question):
+        return None
+    if re.search(r'开票|发票', question):
+        return question
+    if re.search(r'按账单(?:怎么|如何|怎样)开[？?。]*$', question):
+        return re.sub(r'开(?=[？?。]*$)', '开票', question)
+    return None
+
+
 def dependent(question):
     q=question.strip()
-    return len(q)<100 and bool(re.search(r'这个|那个|它|上述|刚才|这一步|然后|接下来|还有呢|对应的|上述的|该模型|这些模型',q)
+    return len(q)<100 and bool(re.search(r'这个|那个|这次|那次|它|上述|刚才|这一步|然后|接下来|还有呢|对应的|上述的|该模型|这些模型',q)
         or re.match(r'^(?:那|那么|如果是|假如是|换成|改成|改为|除此之外)',q)
         or re.fullmatch(r'(?:为什么|为啥|谁来处理|谁负责|要多久|多久|然后呢|第二种呢|下一步|上一步|需要什么材料|怎么填写|怎么操作|如何办理)[？?。]*',q)
         or re.fullmatch(r'(?:是否|还|也|那)?(?:能|可以|可否|能否)(?:再|重复|多次)?(?:申请|办理|提交|使用|操作)(?:吗|么)?[？?。]*',q)
@@ -168,12 +181,12 @@ ROUTING_PROMPT = '''【角色与任务】你是 SmartTITU 智能客服的意图�
 - image：找产品图示。history：回顾对话或复述已有答复。涉及新的产品事实、政策或条件时选 knowledge。
 - handoff：本轮明确请求人工协助，或在推荐之后明确表示选项都不适用。complaint：本轮明确表示要投诉、申诉或升级处理。仅描述故障、表达不满、说问题还没解决，或询问投诉办理方法，仍用 knowledge。
 - guide：请求开始或继续分步指导。identity、capabilities、greeting、thanks、farewell 为客服互动。
-【上下文与改写】情景记录仅用于定位旧话题，有明确回指且近期信息不足时回查原文。kind 选择 independent、followup、mixed、clarify 或 lookup。完整问题保留原话。追问根据最近相关消息补全所指，优先使用用户最新说明，保留已完成阶段、金额、时间、报错、主体和限制。前一轮的意图不会延续到明确的新主题。历史只帮助理解，历史助手答复中的业务结论与数值不作为事实。
+【上下文与改写】current_business_context 是同一会话中已确认的检索主题，仅用于理解省略的对象。以本轮明确表达为准，不把该问句当作业务事实。情景记录仅用于定位旧话题，有明确回指且近期信息不足时回查原文。kind 选择 independent、followup、mixed、clarify 或 lookup。完整问题保留原话。追问根据最近相关消息补全所指，优先使用用户最新说明，保留已完成阶段、金额、时间、报错、主体和限制。前一轮的意图不会延续到明确的新主题。历史只帮助理解，历史助手答复中的业务结论与数值不作为事实。
 只有本轮确实有承接前文的内容，或用户回答上一轮澄清，才能用 followup；此时在 context_reference 摘录相关历史消息中能确认所指的原话。仅有残缺输入或语法片段时，不得靠历史替用户造问题。用户明确说明了新的主题和想问的事时，按 independent，禁止把它改写成旧主题。
 先从本轮确认业务对象和想问的事。两者都明确时用 independent，原话清楚时直接用原问；例如“提前开票最高多少？”只问开票金额上限，不能带入旧话题的调用限额或增添申请次数。
 有指代或关键对象省略时，从最新消息向前找，优先绑定最近一个能解释所指的明确业务对象，并在 context_reference 摘录含该对象的原话，在 context_index 填该消息的 index。上一轮已谈提前开票时，“那这个额度可以多次申请吗？”只补全为“提前开票可以多次申请吗？”；上一轮明确谈模型调用限额时，同一句话指调用限额。仅共享“额度”“申请”等词不能确认指代。用户明确回指更早内容时按其指向查找；多个对象仍无法区分时只澄清对象。改写只补齐本轮缺失的信息，不从历史填入未经证实的规则或额外问题。
 独立产品问题如有明显错拼、口语或缺省表达，且主体与需求足够明确，在 normalized_query 写一个适合优先检索的独立问句。只纠正有把握的产品名或术语、补出用户已表达的需求，保留原有的产品、功能、对象、否定、金额、时间和报错等条件。不要从旧话题补入本轮未表达的需求，也不要擅改像型号、版本或错误码的标识。原话已清楚时留空。疑似本平台产品名或术语但只有名称、还看不出想问什么时，选择 knowledge + clarify，说明可能的含义，再问一个具体问题。仅在毫无可辨含义时用 unclear_input。
-用户描述困难时，能从会话确定业务就给出对应检索问法。业务不明确且可能影响下一步时，只澄清一个关键点。能用通用流程回答时无需索要具体订单、账号或支付方式。choices 仅列可能解决本轮歧义的流程，最多三个。明确回指更早对话且近期信息不足时用 lookup，history_query 填简短主题词（词间使用空格）或日期。收到 older_messages 后给出最终判断。
+已给付费类型和开票动作时直接检索；“充值后怎么开票”的动作是开票，充值只是前置条件。用户描述困难时，能从会话确定业务就给出对应检索问法。业务不明确且可能影响下一步时，只澄清一个关键点。能用通用流程回答时无需索要具体订单、账号或支付方式。choices 仅列可能解决本轮歧义的流程，最多三个。明确回指更早对话且近期信息不足时用 lookup，history_query 填简短主题词（词间使用空格）或日期。收到 older_messages 后给出最终判断。
 pending_clarification 存在时，先判断本轮是否在回答上一轮的澄清问题。能确定用户选了哪个主题时，按 knowledge + followup 补成独立检索问句，短语或选项名也可以完成澄清。仍缺少关键条件时，只问缺失的那一项。用户明确换题时，按新问题处理。
 口语提问、办理下一步和故障排查可在 retry_query 提供一个自包含的等义检索问题，完整保留用户条件。请求代码、命令或配置示例时，在 retry_query 提供包含示例类型和已知业务对象的检索问句，查找实际请求或配置示例；保留用户指定的端点、语言和模型，未指定时不要猜。仅在通用流程资料能帮助回答时填写 flow_id。具体政策、数值、报错细节或实时状态需要专门证据，不使用通用流程代替。flow_id 和 choices 仅可使用系统已登记的流程编号，未确定时保留空值。
 同一轮有两到三个需要分别查资料的产品问题时，按原顺序把自包含的检索问句填进 subqueries。保留每个子问题各自的限定。例如同时问开票和 API 的 cURL 示例，应分别检索。单一问题、同义改写或必须一起理解的条件留空；范围外的问题不写进 subqueries。
@@ -257,7 +270,8 @@ def interpret(model, question, history, diagnostics=None, *, lookup=None, single
     for index, item in enumerate(history):
         response = item.get('response') or {}
         if (response.get('intent') in {'out_of_scope', 'greeting', 'farewell', 'thanks', 'identity', 'capabilities'}
-                or response.get('reason') in {'unclear_input', 'retrieval_unavailable', 'context_unavailable'}):
+                or response.get('reason') in {'unclear_input', 'context_unavailable'}
+                or (response.get('reason') == 'retrieval_unavailable' and not response.get('_context_query'))):
             ignored.add(index)
             if index and history[index - 1]['role'] == 'user':
                 ignored.add(index - 1)
@@ -280,6 +294,14 @@ def interpret(model, question, history, diagnostics=None, *, lookup=None, single
     pending = last_answer.get('content', '') if last_response.get('intent')=='clarification' else ''
     if pending:
         payload['pending_clarification'] = pending
+    if not single_turn and not fragment and has_words:
+        for user, assistant in zip(reversed(history[:-1]), reversed(history[1:])):
+            anchor = (assistant.get('response') or {}).get('_context_query')
+            if user['role'] == 'user' and assistant['role'] == 'assistant' and anchor:
+                payload['current_business_context'] = {
+                    'query': anchor[:240], 'message_id': user.get('message_id'),
+                }
+                break
     current_text = re.sub(r'[\W_]+', '', question.casefold())
     previous_text = re.sub(r'[\W_]+', '', previous_question.casefold())
     has_new_detail = len(current_text)>=2 and current_text!=previous_text and not re.fullmatch(
@@ -377,7 +399,11 @@ def interpret(model, question, history, diagnostics=None, *, lookup=None, single
             except (ValueError, TypeError, AttributeError) as error:
                 if attempt or str(error)=='invalid history lookup':
                     raise
-                payload['routing_feedback']='上一轮输出格式或字段无效。只输出约定的 JSON，保留用户本轮条件。'
+                reason = resolution_error_code(error)
+                if reason in {'lost current numeric condition', 'invented numeric condition', 'conflicting old date'}:
+                    payload['routing_feedback'] = '改写须逐字保留本轮金额和日期的数字写法，例如 2万 仍写 2万。用新日期替换旧日期，不添加额外数字。'
+                else:
+                    payload['routing_feedback'] = '上一轮输出格式或字段无效。只输出约定的 JSON，保留用户本轮条件。'
                 if diagnostics is not None:
                     diagnostics.append({'stage':'classification_retry','reason':resolution_error_code(error)})
             except Exception as error:
@@ -413,8 +439,7 @@ def explicit_escalation(data, question, history):
 
 
 def _validate_interpretation(data, question, history, payload):
-    recovered_action = data.get('intent') == 'action'
-    if recovered_action:
+    if data.get('intent') == 'action':
         data['intent'] = 'knowledge'
     if data.get('intent') == 'clarify' and data.get('kind') in {'clarify', 'followup'}:
         data.update(intent='knowledge', kind='clarify')
@@ -471,7 +496,8 @@ def _validate_interpretation(data, question, history, payload):
         if kind == 'followup' and not current_numbers <= rewritten_numbers:
             raise ValueError('lost current numeric condition')
         known_numbers = set(re.findall(r'\d+(?:\.\d+)?', ' '.join(
-            [question, *(item['content'] for item in payload['recent_messages'] + payload.get('older_messages', [])
+            [question, payload.get('current_business_context', {}).get('query', ''),
+             *(item['content'] for item in payload['recent_messages'] + payload.get('older_messages', [])
                          if item['role'] == 'user')])))
         if rewritten_numbers - known_numbers:
             raise ValueError('invented numeric condition')
@@ -504,8 +530,6 @@ def _validate_interpretation(data, question, history, payload):
                 and set(re.findall(numbers,question)) <= set(re.findall(numbers,' '.join(queries)))
                 <= set(re.findall(numbers,rewritten)) | set(re.findall(numbers,question))):
             normalized['subqueries'] = queries
-    if recovered_action:
-        normalized['recovered_action'] = True
     if kind == 'followup' and isinstance(reference, str) and reference.strip():
         prior = payload['recent_messages'] + payload.get('older_messages', [])
         matches = [item for item in prior if reference.strip() in item['content']
