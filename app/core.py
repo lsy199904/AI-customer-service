@@ -198,12 +198,13 @@ class Knowledge:
     def __init__(self, path, min_similarity=0.14):
         self.min_similarity=min_similarity
         self.rows = {}
+        from .customer_evidence import customer_evidence
         for line in Path(path).read_text(encoding='utf-8').splitlines():
             if not line.strip():
                 continue
             r = json.loads(line)
             # Deliberately exclude admin, review, and internal records even if wrong file is supplied.
-            if r.get('audience') != 'customer' or r.get('status') != 'source_based':
+            if not customer_evidence(r) or r.get('status') != 'source_based':
                 continue
             if r['id'] in self.rows:
                 raise ValueError('重复知识ID')

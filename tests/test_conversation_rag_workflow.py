@@ -968,3 +968,41 @@ def test_colloquial_invoice_followup_retries_when_rewrite_changes_the_amount():
     assert result['question'] == '提前开票超过最高2万后还能再次申请吗？'
     retry = json.loads(model.complete.call_args_list[-1].args[0][-1]['content'])
     assert '逐字保留本轮金额和日期' in retry['routing_feedback']
+
+
+def test_public_401_uses_customer_fields_when_model_is_unavailable(service):
+    sid = service.create(ACTOR, {})['session_id']
+    service.model.complete.side_effect = TimeoutError
+    answer = chat(service, sid, '调用 SmartTITU API 返回 401 怎么办？', 'public-401')
+    assert answer['status'] == 'answered'
+    assert 'Authorization: Bearer' in answer['answer']
+    assert 'https://api.smarttitu.cn/v1' in answer['answer']
+    assert 'ark_api_key' not in answer['answer'] and '本地代理' not in answer['answer']
+
+
+@pytest.mark.parametrize('endpoint,field', [('chat/completions', 'messages'), ('responses', 'input')])
+def test_public_curl_retries_and_uses_validated_active_example(service, endpoint, field):
+    sid = service.create(ACTOR, {})['session_id']
+    service.model.complete.side_effect = TimeoutError
+    with patch('app.chains.retrieve', side_effect=lambda *a, **k: {
+        'evidence': [], 'retrieval': {'matched': False},
+    }) as search:
+        answer = chat(service, sid, f'给我 /v1/{endpoint} 的 cURL 示例', 'public-curl')
+    assert search.call_count == 2
+    assert answer['status'] == 'answered'
+    assert f'"{field}"' in answer['answer']
+    assert '<模型ID>' in answer['answer']
+    assert '--ssl-revoke' not in answer['answer']
+
+
+def test_invoice_reply_restores_supported_required_status(service):
+    sid = service.create(ACTOR, {})['session_id']
+    service.model.complete.return_value = plan('knowledge')
+    row = next(row for row in service.knowledge.rows.values() if '选择记录并核对金额' in row['title'])
+    service.model.answer.return_value = {
+        'answerable': True, 'answer': '选择可开票记录，核对金额后提交。',
+        'citation_ids': [row['id']], 'image_ids': [],
+    }
+    with patch('app.chains.retrieve', return_value={'evidence': [row], 'retrieval': {'matched': True}}):
+        answer = chat(service, sid, '预付费客户充值后怎么开票？', 'invoice-status')
+    assert '仅【充值成功】且可开票' in answer['answer']

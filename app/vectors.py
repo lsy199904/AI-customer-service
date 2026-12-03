@@ -56,14 +56,17 @@ class MilvusVectors:
         pairs=sorted({(r['document_id'],r['revision']) for r in records})
         return ' or '.join('(document_id == '+json.dumps(d)+' and revision == '+json.dumps(v)+')' for d,v in pairs)
 
-    def search(self,vector,records,limit):
+    def search(self,vector,records,limit,*,excluded_ids=()):
         from .deadlines import remaining,check
         check()
         if not records:return {}
         if not self.client.has_collection(self.collection,timeout=remaining(15)):raise ValueError('Milvus索引尚未同步，请执行sync-vectors')
         # Strong consistency + active revision filters prevents newly inserted/stale data leaking.
+        active_filter = self.active_filter(records)
+        if excluded_ids:
+            active_filter = f'({active_filter}) and id not in {json.dumps(excluded_ids)}'
         result=self.client.search(collection_name=self.collection,data=[vector],limit=min(limit,len(records)),
-            filter=self.active_filter(records),output_fields=['id'],
+            filter=active_filter,output_fields=['id'],
             search_params={'metric_type':'COSINE','params':({'ef':max(64,limit*2)} if getattr(self.config,'milvus_index_type','HNSW')=='HNSW' else {})},consistency_level='Strong',timeout=remaining(15))
         check()
         allowed={r['id'] for r in records}

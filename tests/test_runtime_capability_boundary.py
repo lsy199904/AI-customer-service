@@ -17,7 +17,7 @@ def assess(question,rows,strong=False,selector=None):
     knowledge=SemanticKnowledge.__new__(SemanticKnowledge)
     knowledge.config=types.SimpleNamespace(fingerprint='same',rerank_enabled=False,
         min_similarity=.6,top_k=12,context_k=3,rerank_min_score=0)
-    knowledge.store=types.SimpleNamespace(snapshot=lambda **kw:({'fingerprint':'same','generation':1},[(row,[1.,0.]) for row in rows]))
+    knowledge.store=types.SimpleNamespace(snapshot=lambda **kw:({'fingerprint':'same','generation':1},[({'audience':'customer', **row},[1.,0.]) for row in rows]))
     knowledge.embedder=types.SimpleNamespace(embed=lambda texts:[[1.,0.]])
     knowledge.vectors=None
     if selector:knowledge.evidence_selector=selector
@@ -75,3 +75,13 @@ def test_suggestions_do_not_recommend_unexecutable_example():
     assert not any('Function Calling' in title for title in result),result
     assert EXAMPLE['title'] not in result
     assert '用户手册：Node.js SDK-Function Calling 示例' not in result
+
+
+def test_customer_evidence_blocks_internal_audience_and_proxy_without_blocking_public_auth():
+    from app.customer_evidence import customer_evidence
+
+    public = {'audience': 'customer', 'title': 'API Key 鉴权',
+              'content': 'Authorization: Bearer <API Key>，SDK 参数 api_key。'}
+    assert customer_evidence(public)
+    assert not customer_evidence({**public, 'audience': 'internal'})
+    assert not customer_evidence({**public, 'content': '请检查配置文件中的 ark_api_key。'})

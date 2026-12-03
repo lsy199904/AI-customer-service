@@ -1,0 +1,105 @@
+"""Customer-facing evidence and canonical public API answers."""
+import json
+import re
+
+
+_INTERNAL = re.compile(
+    r'aihub[ -]?cli|本地代理|\bark_api_key\b|本地\s*(?:api[_ ]?key|鉴权)|配置文件.{0,12}api_key',
+    re.I,
+)
+_VENDOR_IDENTITY = re.compile(r'(?:基于|底层(?:使用|是)|由)\s*(?:豆包|doubao|deepseek|通义|文心|gpt|claude)', re.I)
+_CURL = re.compile(r'\bcurl\b', re.I)
+_CHAT = 'chat/completions'
+_RESPONSES = 'responses'
+
+
+def customer_evidence(row):
+    return (row.get('audience') == 'customer'
+            and not _INTERNAL.search(row.get('title', '') + '\n' + row.get('content', ''))
+            and not _VENDOR_IDENTITY.search(row.get('content', '')))
+
+
+def public_401(question):
+    return bool(re.fullmatch(r'(?:HTTP\s*)?401[？?。]?', question.strip(), re.I)
+                or re.search(r'(?:HTTP\s*401|(?:报|返回|遇到|错误码|状态码)\s*[：:]?\s*401|401\s*(?:错误|怎么|如何|是什|认证失败|unauthorized))', question, re.I))
+
+
+def requested_example(question):
+    """Identify a single public text API request example."""
+    if not _CURL.search(question) or re.search(r'响应格式|响应示例|返回格式|返回示例|图片|多模态|视频|同时|以及|并且|再给|另外|回到|回顾|之前|刚才|昨天|前天|[？?；;].+', question):
+        return None
+    chat = _CHAT in question.casefold()
+    responses = _RESPONSES in question.casefold()
+    if chat and responses:
+        return None
+    if chat or responses:
+        return _CHAT if chat else _RESPONSES
+    if re.search(r'对话|聊天|首次调用|SmartTITU|API|示例', question, re.I):
+        return _CHAT
+
+
+def example_answer(endpoint, evidence):
+    field = 'messages' if endpoint == _CHAT else 'input'
+    url = f'https://api.smarttitu.cn/v1/{endpoint}'
+    for row in evidence:
+        content = row['content']
+        if not customer_evidence(row) or not _CURL.search(content) or url not in content:
+            continue
+        match = re.search(r'-d\s+\x27(\{.*?\})\x27', content, re.S)
+        if not match:
+            continue
+        try:
+            payload = json.loads(match[1])
+        except ValueError:
+            continue
+        if not isinstance(payload, dict):
+            continue
+        messages = payload.get(field)
+        if not (isinstance(messages, list) and any(isinstance(item, dict) and item.get('role') == 'user' for item in messages)):
+            continue
+        body = json.dumps({'model': '<模型ID>', field: [{'role': 'user', 'content': '你好'}]}, ensure_ascii=False, indent=2)
+        lines = [f'curl -X POST "{url}"', '  -H "Authorization: Bearer $API_KEY"',
+                 '  -H "Content-Type: application/json"', f"  -d '{body}'"]
+        return ('请将 <模型ID> 替换为控制台可用的模型 ID，并在环境变量中设置 API_KEY。\n\n'
+                '```bash\n' + (' ' + chr(92) + '\n').join(lines) + '\n```', row)
+    return None
+
+
+def unsafe_public_answer(answer):
+    if _INTERNAL.search(answer) or _VENDOR_IDENTITY.search(answer):
+        return True
+    if not _CURL.search(answer):
+        return False
+    if '--ssl-revoke' in answer.casefold():
+        return True
+    commands = re.findall(r'```[^\n]*\n(.*?)```', answer, re.S)
+    for command in commands:
+        if not _CURL.search(command):
+            continue
+        if not any(f'/v1/{endpoint}' in command for endpoint in (_CHAT, _RESPONSES)):
+            continue
+        match = re.search(r'-d\s+\x27(\{.*?\})\x27', command, re.S)
+        if not match:
+            return True
+        try:
+            payload = json.loads(match[1])
+        except ValueError:
+            return True
+        if not isinstance(payload, dict) or payload.get('model') != '<模型ID>':
+            return True
+        chat = f'/v1/{_CHAT}' in command
+        field, other = ('messages', 'input') if chat else ('input', 'messages')
+        if field not in payload or other in payload:
+            return True
+    return False
+
+
+def with_invoice_precondition(question, answer, evidence):
+    if ('开票' not in question and '开发票' not in question) or '后付费' in question or '提前' in question or '预开' in question:
+        return answer
+    if '充值后' not in question and not ('预付费' in question and '充值' in question):
+        return answer
+    supported = any('充值成功' in row['content'] and '可开票' in row['content'] for row in evidence)
+    if supported and not re.search(r'(?:仅|只有|须|必须|需)[^。；\n]{0,30}充值成功', answer):
+        return '仅【充值成功】且可开票的充值记录可申请充值后开票。\n\n' + answer
+    return answer

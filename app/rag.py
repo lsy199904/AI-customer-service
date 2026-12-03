@@ -307,8 +307,15 @@ class SemanticKnowledge:
             from .vectors import MilvusVectors
             self.vectors=MilvusVectors(config)
     @property
-    def rows(self):return {r['id']:r for r,_ in self.store.snapshot(include_vectors=False)[1]}
-    def get(self,key):return self.store.get(key)
+    def rows(self):
+        from .customer_evidence import customer_evidence
+        return {row['id']: row for row, _ in self.store.snapshot(include_vectors=False)[1]
+                if customer_evidence(row)}
+
+    def get(self,key):
+        from .customer_evidence import customer_evidence
+        row = self.store.get(key)
+        return row if row and customer_evidence(row) else None
     supports_selection=True
     def assess(self,question,diagnostics=False,preferred_id=None):
         from .deadlines import run
@@ -317,6 +324,9 @@ class SemanticKnowledge:
         from .deadlines import check
         check()
         c=self.config;state,rows=self.store.snapshot(include_vectors=self.vectors is None)
+        from .customer_evidence import customer_evidence
+        all_rows = rows
+        rows = [(row, vector) for row, vector in all_rows if customer_evidence(row)]
         report={'matched':False,'hits':[],'method':'hybrid_rrf_rerank' if c.rerank_enabled else 'hybrid_rrf',
                 'threshold':c.min_similarity,'similarity':None,'generation':state['generation']}
         from .retrieval_config import thresholds
@@ -329,7 +339,13 @@ class SemanticKnowledge:
             if any(len(vector)!=len(query) for _,vector in rows):raise RAGError('查询向量与索引维度不同,请重建')
             ranked=sorted([(sum(a*b for a,b in zip(query,vector)),record) for record,vector in rows],key=lambda x:x[0],reverse=True)
         else:
-            scores=self.vectors.search(query,[r for r,_ in rows],c.top_k)
+            records = [row for row, _ in rows]
+            active_revisions = {(row['document_id'], row['revision']) for row in records}
+            active_ids = {row['id'] for row in records}
+            excluded = [row['id'] for row, _ in all_rows if row['id'] not in active_ids
+                        and (row['document_id'], row['revision']) in active_revisions]
+            scores = (self.vectors.search(query, records, c.top_k, excluded_ids=excluded)
+                      if excluded else self.vectors.search(query, records, c.top_k))
             ranked=sorted([(scores.get(record['id'],-1.0),record) for record,_ in rows],key=lambda x:x[0],reverse=True)
         report['similarity']=round(ranked[0][0],4)
         report['similarity_knowledge_id']=ranked[0][1]['id']

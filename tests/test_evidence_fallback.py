@@ -56,7 +56,7 @@ def test_two_explicit_topics_keep_complementary_evidence():
 def test_real_retrieval_fallback_keeps_api_source_and_thresholds(error):
     rows=candidates();kb=object.__new__(SemanticKnowledge)
     kb.config=SimpleNamespace(rerank_enabled=True,min_similarity=.6,rerank_min_score=0.,fingerprint='same',top_k=24,context_k=2)
-    kb.store=Mock();kb.store.snapshot.return_value=({'generation':1,'fingerprint':'same'},[(c['row'],[1.,0.]) for c in rows])
+    kb.store=Mock();kb.store.snapshot.return_value=({'generation':1,'fingerprint':'same'},[({**c['row'], 'audience': 'customer'},[1.,0.]) for c in rows])
     kb.vectors=None;kb.embedder=Mock();kb.embedder.embed.return_value=[[1.,0.]]
     kb.reranker=Mock();kb.reranker.rank.return_value=[(i,c['score']) for i,c in enumerate(rows)]
     kb.evidence_selector=Mock(side_effect=error)

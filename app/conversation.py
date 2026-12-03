@@ -50,7 +50,7 @@ def recommendation_matches(row,question):
     return bool(target and target in {topic(row['title']),topic(customer_question(row),question=True)})
 
 
-def recommended_questions(knowledge,question,evidence=(),sensitive=False,related_titles=()):
+def recommended_questions(knowledge,question,evidence=(),sensitive=False,related_titles=(),*,include_defaults=True):
     """Suggest curated titles only; do not lower the answer threshold or call models."""
     from .retrieval import lexical_ranking,title_text,topic
     related=[]
@@ -67,7 +67,7 @@ def recommended_questions(knowledge,question,evidence=(),sensitive=False,related
                            if s['lexical']>0 and s['coverage']>=.2)
         except Exception:pass  # Recommendation failure must still offer the static questions.
     result=[];seen=set()
-    for title in related[:3]+QUICK_QUESTIONS:
+    for title in related[:3]+(QUICK_QUESTIONS if include_defaults else []):
         text=re.sub(r'^\d+(?:\.\d+)*[.、\s]+','',title_text(title)).strip()
         key=topic(text,question=True)
         if not 2<=len(text)<=120 or not key or key in seen or re.search(r'https?://',text):continue
