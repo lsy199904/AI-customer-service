@@ -18,10 +18,6 @@
     const data=event.data;if(!data||typeof data!=='object')return;
     if(data.type==='smarttitu:ready'){ready=true;}
     else if(data.type==='smarttitu:close')close();
-    else if(data.type==='smarttitu:auth-required'&&!identity.userId&&['login','register'].includes(data.action)){
-      const request=new CustomEvent('smarttitu:auth-required',{cancelable:true,detail:{action:data.action}});
-      if(window.dispatchEvent(request))location.assign('https://console.smarttitu.cn/');
-    }
     else if(data.type==='smarttitu:resize' && typeof data.expanded==='boolean'){
       const fullscreen=data.fullscreen===true;
       frame.style.right=fullscreen?'0':'16px';

@@ -11,7 +11,7 @@
     onFullscreen: null,
     getToken: null,
     faqOnly: false,
-    onAuthenticationRequired: null,
+    saveQuestionDraft: null,
     takeQuestionDraft: null
   };
   let host, root, panel, launcher, transcript, input, sendButton, stopButton, quick, status, sourcePane, faqBox, faqList, faqSwap;
@@ -553,18 +553,9 @@
   function showAuthenticationGuide(text) {
     clearStatus();
     transcript.querySelector('.authentication-guide')?.remove();
-    const row=message('assistant','登录后即可继续提问。');
+    config.saveQuestionDraft?.(text);
+    const row=message('assistant','请先通过当前页面的登录入口登录。登录后，您可以继续发送这条问题。');
     row.classList.add('authentication-guide');
-    const group=element('div','assistant-actions');
-    group.setAttribute('aria-label','登录或注册');
-    for(const [action,label] of [['login','登录'],['register','注册']]) {
-      const button=element('button','',label);
-      button.type='button';
-      button.onclick=()=>config.onAuthenticationRequired?.(action,input.value.trim()||text);
-      group.append(button);
-    }
-    row.append(group);
-    scroll();
   }
   async function send(value, retrying=false, faqId=null, clientAction=null) {
     if(retrying && retry)clientAction=retry.clientAction || null;

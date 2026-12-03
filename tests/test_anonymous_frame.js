@@ -25,9 +25,9 @@ async function setup({enabled=true,parent='https://portal.example',blocked=false
  const draft=new Map();
  const x=await setup({storage:draft});assert.equal(x.opened,1);assert(x.configured);
  assert.equal(x.configured.faqOnly,true);
- x.configured.onAuthenticationRequired('login','开票怎么申请？');
- assert.deepStrictEqual(JSON.parse(JSON.stringify(x.messages.at(-1))),
-   [{type:'smarttitu:auth-required',action:'login'},'https://portal.example']);
+ const messageCount=x.messages.length;
+ x.configured.saveQuestionDraft('开票怎么申请？');
+ assert.equal(x.messages.length,messageCount);
  const signedIn=await setup({userId:'user-001',storage:draft});
  assert.equal(signedIn.configured.faqOnly,false);
  assert.equal(signedIn.configured.takeQuestionDraft(),'开票怎么申请？');

@@ -6,11 +6,9 @@
   const userId=(identityParams.get('userId')||'').trim(),userName=identityParams.get('userName')||'';
   let parentOrigin=null,token='',expires=0,pending=null;
   const draftKey='smarttitu:login-question:'+ (identityParams.get('parent_origin')||location.origin);
-  function requestAuthentication(action,question){
+  function saveQuestionDraft(question){
     try {sessionStorage.setItem(draftKey,JSON.stringify({question,expires:Date.now()+15*60*1000}));}
     catch { /* Some browsers restrict storage in embedded frames. */ }
-    if(parentOrigin)tell('smarttitu:auth-required',{action});
-    else window.open('https://console.smarttitu.cn/',embedded?'_top':'_self');
   }
   function takeQuestionDraft(){
     try {
@@ -58,7 +56,7 @@
     });
     await getToken();
     window.SmartTITUAssistant.configure({apiBase:location.origin,layout:'iframe',getToken,
-      faqOnly:!userId,onAuthenticationRequired:userId?null:requestAuthentication,
+      faqOnly:!userId,saveQuestionDraft:userId?null:saveQuestionDraft,
       takeQuestionDraft:userId?takeQuestionDraft:null,
       onFullscreen:parentOrigin?(fullscreen,expanded)=>tell('smarttitu:resize',{fullscreen,expanded}):null,
       onResize:parentOrigin?(expanded)=>tell('smarttitu:resize',{expanded}):null,
