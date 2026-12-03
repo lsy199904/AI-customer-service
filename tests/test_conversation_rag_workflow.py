@@ -1006,3 +1006,14 @@ def test_invoice_reply_restores_supported_required_status(service):
     with patch('app.chains.retrieve', return_value={'evidence': [row], 'retrieval': {'matched': True}}):
         answer = chat(service, sid, '预付费客户充值后怎么开票？', 'invoice-status')
     assert '仅【充值成功】且可开票' in answer['answer']
+
+
+def test_colloquial_curl_request_is_not_sent_to_clarification_model(service):
+    sid = service.create(ACTOR, {})['session_id']
+    service.model.complete.side_effect = AssertionError('Explicit cURL request needs no classifier.')
+    with patch('app.chains.retrieve', return_value={'evidence': [], 'retrieval': {'matched': False}}):
+        reply = chat(service, sid, 'cURL 怎么调用？', 'colloquial-curl')
+    assert reply['status'] == 'answered'
+    assert '"messages"' in reply['answer']
+    assert '<模型ID>' in reply['answer']
+    assert not reply['actions']

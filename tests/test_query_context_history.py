@@ -104,3 +104,36 @@ class RecallWorkflowTests(unittest.TestCase):
             finally:service.close()
 
 if __name__=='__main__':unittest.main()
+
+
+class AssistantAnchorTests(unittest.TestCase):
+    def test_short_variants_retry_with_latest_assistant_entity(self):
+        from unittest.mock import Mock
+        from app.query_context import interpret
+
+        history = [
+            {'role': 'user', 'content': '模型调用限额是多少？'},
+            {'role': 'assistant', 'content': '请查看模型调用限额。'},
+            {'role': 'user', 'content': '我想先拿到发票再付款。'},
+            {'role': 'assistant', 'content': '您可以使用提前开票。'},
+        ]
+        for question in ('还能再开吗？', '怎么办？', '那次呢？'):
+            with self.subTest(question=question):
+                model = Mock()
+                model.complete.return_value = json.dumps({
+                    'intent': 'knowledge', 'kind': 'independent', 'question': question,
+                })
+                result = interpret(model, question, history)
+                self.assertEqual(model.complete.call_count, 2)
+                payload = json.loads(model.complete.call_args.args[0][-1]['content'])
+                self.assertEqual(payload['latest_assistant_entity']['quote'], '提前开票')
+                self.assertEqual(result['kind'], 'followup')
+                self.assertEqual(result['question'], f'提前开票：{question}')
+
+    def test_multiple_entities_and_independent_questions_do_not_force_anchor(self):
+        from app.query_context import recent_assistant_anchor
+
+        latest = [{'role': 'assistant', 'content': '可选提前开票和充值后开票。', 'index': 0}]
+        self.assertIsNone(recent_assistant_anchor('怎么办？', latest))
+        latest[0]['content'] = '可申请提前开票。'
+        self.assertIsNone(recent_assistant_anchor('API Key 怎么创建？', latest))

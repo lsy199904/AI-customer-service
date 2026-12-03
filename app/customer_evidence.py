@@ -34,7 +34,7 @@ def requested_example(question):
         return None
     if chat or responses:
         return _CHAT if chat else _RESPONSES
-    if re.search(r'对话|聊天|首次调用|SmartTITU|API|示例', question, re.I):
+    if re.search(r'对话|聊天|首次调用|SmartTITU|API|示例|怎么(?:调用|用|写)|如何(?:调用|使用|编写)', question, re.I):
         return _CHAT
 
 
