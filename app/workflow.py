@@ -380,7 +380,8 @@ class SupportWorkflow:
                 normalized=resolution.get('normalized_query')
                 picked,preferred=recommended_selection(self.service.knowledge,state['question'] if normalized else query,state['history'])
                 resolved=picked if preferred or not normalized else query
-                from .customer_evidence import business_domains, guard_followup_evidence
+                from .customer_evidence import (advance_invoice_limit_evidence, evidence_domains as business_domains,
+                                                guard_followup_evidence)
                 domains = business_domains(query)
                 domain = next(iter(domains)) if len(domains) == 1 and (
                     resolution['kind'] == 'followup' or '按账单开票' in query and query != question
@@ -416,11 +417,18 @@ class SupportWorkflow:
                     check()
                     retry=guard_followup_evidence(retrieve(self.service.knowledge,retry_query), domain,
                                                   postpaid_invoice=postpaid_invoice)
+                    if domain == 'invoice' and not postpaid_invoice and not retry['evidence']:
+                        source = advance_invoice_limit_evidence(query, self.service.knowledge.rows.values())
+                        if source:
+                            retry = {'evidence': [source], 'retrieval': {'matched': True,
+                                     'method': 'verified_invoice_limit_reference', 'query': retry_query}}
                     if retry['evidence'] and (not weak_evidence or not partial_only(retry)):
                         found,resolved=retry,retry_query
                 if not found['evidence'] and not assistance.get('query'):
-                    if not domain and flow_id and (direct:=self._flow_evidence(flow_id,resolved)):
-                        return direct
+                    if flow_id and (direct := self._flow_evidence(flow_id, resolved)):
+                        direct = guard_followup_evidence(direct, domain, postpaid_invoice=postpaid_invoice)
+                        if direct['evidence']:
+                            return direct
                 found['retrieval'].setdefault('query',resolved)
                 return found
             found=run(retrieve_current,self.service.config.retrieval_timeout)
@@ -666,11 +674,14 @@ class SupportWorkflow:
                     s.knowledge, state['question'], state['evidence'],
                     related_titles=state['retrieval'].get('_suggestion_titles', []),
                     include_defaults=False)[:3]
-                if state['retrieval'].get('reason') == 'followup_domain_mismatch':
-                    from .customer_evidence import business_domains
+                if state['interpretation'].get('kind') == 'followup' or state['retrieval'].get('reason') == 'followup_domain_mismatch':
+                    from .customer_evidence import evidence_domains as business_domains
                     domains = business_domains(state['retrieval'].get('query', ''))
-                    values['suggestions'] = [title for title in values['suggestions']
-                                             if domains & business_domains(title)]
+                    if len(domains) == 1:
+                        values['suggestions'] = [title for title in values['suggestions']
+                                                 if domains & business_domains(title)]
+                        if len(values['suggestions']) < 2:
+                            values['suggestions'] = []
                 if values['suggestions']:
                     values['answer'] = '您是想问下面哪一项？'
                 else:

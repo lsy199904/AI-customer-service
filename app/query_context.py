@@ -74,7 +74,7 @@ def dependent(question):
 
 
 _SHORT_CONTINUATION = re.compile(
-    r'(?:那(?:么)?[，, ]*)?(?:怎么办|怎么处理|(?:还|也)?能(?:再|继续)?(?:重新生成|重新创建|重建|轮换|修改|改|申请|开票|开|提交|办理|使用|用)(?:一次|多次)?(?:吗|么)|(?:这个|那个|这次|那次|线下那种)呢|(?:还是)?收不到验证码(?:呢|怎么办)|(?:这个|那个)?额度可以多次申请吗|超了(?:一次)?还能再开吗|呢)[？?。]*'
+    r'(?:那(?:么)?[，, ]*)?(?:(?:这|那)(?:个|次)(?:还能改吗|还能重新生成吗|怎么办)|怎么办|怎么处理|(?:还|也)?能(?:再|继续)?(?:重新生成|重新创建|重建|轮换|修改|改|申请|开票|开|提交|办理|使用|用)(?:一次|多次)?(?:吗|么)|(?:这个|那个|这次|那次|线下那种)呢|(?:还是)?收不到验证码(?:呢|怎么办)|(?:这个|那个)?额度可以多次申请吗|超了(?:一次)?还能再开吗|呢)[？?。]*'
 )
 _PREVIOUS_ENTITIES = (
     ('提前开票', r'提前开票|预开发票|预开票'),
@@ -97,6 +97,12 @@ def recent_assistant_anchor(question, recent):
     if last['role'] != 'assistant' or last.get('status') not in (None, 'answered') or last.get('intent') in ('clarification', 'history'):
         return None
     previous = recent[-2:] if len(recent) > 1 and recent[-2]['role'] == 'user' else [last]
+    if len(previous) == 2:
+        user_entities = [(entity, pattern, match.group(), previous[0]['index'])
+                         for entity, pattern in _PREVIOUS_ENTITIES
+                         if (match := re.search(pattern, previous[0]['content'], re.I))]
+        if len(user_entities) == 1:
+            return user_entities[0]
     matches = []
     for entity, pattern in _PREVIOUS_ENTITIES:
         for message in reversed(previous):
@@ -415,10 +421,10 @@ def interpret(model, question, history, diagnostics=None, *, lookup=None, single
                         )
                         continue
                     data.update(intent='knowledge',kind='independent',flow_id=None,subqueries=[])
-                if assistant_anchor and (data.get('intent') in ('knowledge', 'unclear_input')
-                                         or data.get('kind') == 'clarify'):
+                if assistant_anchor:
                     rewritten = data.get('question')
-                    anchored = (data.get('kind') == 'followup' and isinstance(rewritten, str)
+                    anchored = (data.get('intent') == 'knowledge' and data.get('kind') == 'followup'
+                                and isinstance(rewritten, str)
                                 and re.search(pattern, rewritten, re.I))
                     if not anchored and not attempt:
                         payload['routing_feedback'] = (

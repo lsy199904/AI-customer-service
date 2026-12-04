@@ -1079,3 +1079,35 @@ def test_postpaid_invoice_does_not_use_prepaid_invoice_top_hit():
         {'evidence': [row], 'retrieval': {'matched': True}}, 'invoice', postpaid_invoice=True,
     )
     assert not result['evidence']
+
+
+def test_deployment_top_hit_with_invoice_word_still_cannot_answer_invoice():
+    from app.customer_evidence import guard_followup_evidence
+
+    wrong = {'id': 'deployment', 'title': '私有化部署配置 - 发票服务镜像'}
+    safe = {'id': 'invoice', 'title': '发票抬头 - 编辑及设为默认'}
+    guarded = guard_followup_evidence(
+        {'evidence': [safe], 'retrieval': {'matched': True, '_candidate_decisions': [
+            {'title': wrong['title'], 'rerank_passed': True, 'rerank_score': 0.99},
+        ]}}, 'invoice',
+    )
+    assert guarded['evidence'] == []
+
+
+def test_advance_invoice_repeat_uses_explicit_limit_after_wrong_hits(service):
+    sid = service.create(ACTOR, {})['session_id']
+    service.model.complete.return_value = plan('knowledge')
+    rule = next(row for row in service.knowledge.rows.values() if '申请预开发票' in row['title'])
+    service.model.answer.side_effect = [
+        {'answerable': True, 'answer': '预付费客户可申请提前开票。', 'citation_ids': [rule['id']], 'image_ids': []},
+        {'answerable': True, 'answer': '仅支持预开一次。', 'citation_ids': [rule['id']], 'image_ids': []},
+    ]
+    with patch('app.chains.retrieve', return_value={'evidence': [rule], 'retrieval': {'matched': True}}):
+        assert chat(service, sid, '提前开票最高多少？', 'advance-invoice-first')['status'] == 'answered'
+    wrong = {'id': 'contract', 'title': '合同重新签署', 'content': '点击重新签署。'}
+    with patch('app.chains.retrieve', return_value={'evidence': [wrong], 'retrieval': {'matched': True}}) as retrieve_mock:
+        reply = chat(service, sid, '超了一次还能再开吗？', 'advance-invoice-retry')
+    assert retrieve_mock.call_count == 2
+    assert reply['status'] == 'answered'
+    assert '一次' in reply['answer'] and '合同' not in reply['answer']
+    assert not reply['actions']

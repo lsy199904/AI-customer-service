@@ -110,6 +110,11 @@ _BUSINESS_DOMAINS = {
     'invoice': r'发票|开票',
     'login': r'登录|忘记密码|找回密码|重置密码|短信验证码',
     'contract': r'签约|合同|合约|签署',
+    'deployment': r'部署|kustomization|secretGenerator|私有化|镜像配置|MySQL|Redis',
+    'recharge': r'充值|汇款',
+    'verification': r'企业认证|实名认证',
+    'payment': r'账单支付|账单缴费',
+    'model_quota': r'模型调用限额|模型调用配额|调用限额|调用配额',
 }
 
 
@@ -117,12 +122,21 @@ def business_domains(text):
     return {key for key, pattern in _BUSINESS_DOMAINS.items() if re.search(pattern, text, re.I)}
 
 
+def evidence_domains(title):
+    domains = business_domains(title)
+    if 'invoice' in domains:
+        domains.discard('recharge')
+    if 'deployment' in domains:
+        return {'deployment'}
+    return domains
+
+
 def guard_followup_evidence(found, domain, *, postpaid_invoice=False):
     """Reject a mismatched leading result and drop any mixed-domain tail."""
     if not domain or not found['evidence']:
         return found
     def compatible(title):
-        return domain in business_domains(title) and not (
+        return domain in evidence_domains(title) and not (
             postpaid_invoice and re.search(r'预付费|充值后|充值记录|预开发票', title)
             and not re.search(r'后付费|按账单', title))
 
@@ -135,7 +149,7 @@ def guard_followup_evidence(found, domain, *, postpaid_invoice=False):
                    if row.get('rerank_passed') and row.get('rerank_score') is not None
                    and row.get('reason') not in ('example_not_runtime_capability',
                                                  'proxy_troubleshooting_not_public_api_evidence')), None)
-    ranked_domains = business_domains(ranked['title']) if ranked else set()
+    ranked_domains = evidence_domains(ranked['title']) if ranked else set()
     if not compatible(leading.get('title', '')) or (ranked_domains and not compatible(ranked['title'])):
         eligible = []
     eligible_ids = {row['id'] for row in eligible}
@@ -146,3 +160,13 @@ def guard_followup_evidence(found, domain, *, postpaid_invoice=False):
                                if compatible(title)],
         **({} if eligible else {'reason': 'followup_domain_mismatch'}),
     }}
+
+
+def advance_invoice_limit_evidence(query, rows):
+    """Find a published customer source that explicitly states the advance limit."""
+    if not re.search(r'提前开票|预开发票|预开票', query) or not re.search(
+            r'超了|再[开申办]|多次|几次|次数|一次', query):
+        return None
+    return next((row for row in rows if customer_evidence(row)
+                 and '申请预开发票' in row.get('title', '')
+                 and re.search(r'只支持预开一次|仅支持预开一次|仅可预开一次', row['content'])), None)
