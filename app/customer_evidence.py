@@ -26,7 +26,8 @@ def public_401(question):
 
 def requested_example(question):
     """Identify a single public text API request example."""
-    if not _CURL.search(question) or re.search(r'响应格式|响应示例|返回格式|返回示例|图片|多模态|视频|同时|以及|并且|再给|另外|回到|回顾|之前|刚才|昨天|前天|[？?；;].+', question):
+    generic = re.search(r'(?:SmartTITU\s*|API\s*)?(?:首次|基础|最简单的)?(?:API\s*)?调用示例', question, re.I)
+    if not (_CURL.search(question) or generic) or re.search(r'响应格式|响应示例|返回格式|返回示例|图片|多模态|视频|同时|以及|并且|再给|另外|回到|回顾|之前|刚才|昨天|前天|[？?；;].+', question):
         return None
     chat = _CHAT in question.casefold()
     responses = _RESPONSES in question.casefold()
@@ -34,6 +35,8 @@ def requested_example(question):
         return None
     if chat or responses:
         return _CHAT if chat else _RESPONSES
+    if re.search(r'/v1/[A-Za-z]|\b(?:SDK|Python|Java|JavaScript|Node\.js)\b', question, re.I):
+        return None
     if re.search(r'对话|聊天|首次调用|SmartTITU|API|示例|怎么(?:调用|用|写)|如何(?:调用|使用|编写)', question, re.I):
         return _CHAT
 
@@ -41,7 +44,11 @@ def requested_example(question):
 def example_answer(endpoint, evidence):
     field = 'messages' if endpoint == _CHAT else 'input'
     url = f'https://api.smarttitu.cn/v1/{endpoint}'
-    for row in evidence:
+    ordered = sorted(evidence, key=lambda row: (
+        0 if '首次调用' in row.get('title', '') and '快速调用' in row.get('title', '') else 1,
+        row['id'],
+    ))
+    for row in ordered:
         content = row['content']
         if not customer_evidence(row) or not _CURL.search(content) or url not in content:
             continue
@@ -170,3 +177,26 @@ def advance_invoice_limit_evidence(query, rows):
     return next((row for row in rows if customer_evidence(row)
                  and '申请预开发票' in row.get('title', '')
                  and re.search(r'只支持预开一次|仅支持预开一次|仅可预开一次', row['content'])), None)
+
+
+def verified_followup_reference(domain, query, question, rows):
+    """Use only the exact published topic after the ordinary retry misses."""
+    if domain == 'invoice':
+        if source := advance_invoice_limit_evidence(query, rows):
+            return source
+        if '后付费' in query and '按账单' in query:
+            title_pattern, body_pattern = r'后付费.*按账单申请开票', r'账单'
+        elif '发票抬头' in query and re.search(r'改|编辑|填错', question):
+            title_pattern, body_pattern = r'发票抬头.*编辑', r'编辑|修改'
+        else:
+            return None
+    elif domain == 'login' and '验证码' in query and '收不到' in question:
+        title_pattern, body_pattern = r'找回密码', r'验证码'
+    elif domain == 'api_key' and re.search(r'重新生成|重新创建|轮换', question):
+        title_pattern, body_pattern = r'定期轮换密钥', r'轮换\s*API[ -]?Key'
+    else:
+        return None
+    return min((row for row in rows if customer_evidence(row)
+                and re.search(title_pattern, row['title'])
+                and re.search(body_pattern, row['content'], re.I)),
+               key=lambda row: row['id'], default=None)

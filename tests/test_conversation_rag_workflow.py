@@ -749,20 +749,18 @@ def test_http_error_uses_matching_source_when_generation_cannot_answer(service):
 
 def test_curl_request_retries_when_only_partial_evidence_is_selected(service):
     sid = service.create(ACTOR, {})['session_id']
-    alternate = 'SmartTITU cURL 请求示例，包含命令和请求参数'
-    service.model.complete.return_value = plan('knowledge', retry_query=alternate)
     service.model.answer.side_effect = evidence_answer
     rows = service.knowledge.rows.values()
     response_example = next(row for row in rows if 'curl' in row['title'].lower() and '响应示例' in row['title'])
     request_example = next(row for row in rows if 'cURL 调用' in row['title'] and 'curl -X POST' in row['content'])
-    with patch('app.chains.retrieve', side_effect=[
+    with patch.object(service.knowledge, 'rows', {}), patch('app.chains.retrieve', side_effect=[
         {'evidence': [response_example], 'retrieval': {'matched': True, 'hits': [],
             '_candidate_decisions': [{'selected': True, 'semantic_support': {'support': 'partial'}}]}},
         {'evidence': [request_example], 'retrieval': {'matched': True, 'hits': [],
             '_candidate_decisions': [{'selected': True, 'semantic_support': {'support': 'direct'}}]}},
     ]) as search:
         result = chat(service, sid, '给我一个最简单的cURL调用示例。', 'curl-request-example')
-    assert search.call_args.args[1] == alternate
+    assert search.call_args_list[1].args[1] == '/v1/chat/completions cURL 请求示例 messages'
     assert 'curl -X POST' in result['answer']
     assert [citation['id'] for citation in result['citations']] == [request_example['id']]
 
@@ -982,14 +980,15 @@ def test_public_401_uses_customer_fields_when_model_is_unavailable(service):
 
 
 @pytest.mark.parametrize('endpoint,field', [('chat/completions', 'messages'), ('responses', 'input')])
-def test_public_curl_retries_and_uses_validated_active_example(service, endpoint, field):
+def test_public_curl_prefers_validated_active_example(service, endpoint, field):
     sid = service.create(ACTOR, {})['session_id']
     service.model.complete.side_effect = TimeoutError
     with patch('app.chains.retrieve', side_effect=lambda *a, **k: {
         'evidence': [], 'retrieval': {'matched': False},
     }) as search:
         answer = chat(service, sid, f'给我 /v1/{endpoint} 的 cURL 示例', 'public-curl')
-    assert search.call_count == 2
+    search.assert_not_called()
+    assert answer['retrieval']['method'] == 'verified_api_example'
     assert answer['status'] == 'answered'
     assert f'"{field}"' in answer['answer']
     assert '<模型ID>' in answer['answer']
@@ -1026,7 +1025,8 @@ def test_colloquial_curl_request_is_not_sent_to_clarification_model(service):
     ('发票抬头填错了怎么办？', '请在费用中心核对发票抬头。', '还能改吗？', '发票抬头', '发票抬头-编辑'),
     ('忘记密码怎么办？', '找回密码时需要登录验证码。', '收不到验证码呢？', '登录验证码', '企业服务门户-找回密码'),
 ])
-def test_followup_retries_wrong_domain_before_answering(service, previous, reply, followup, domain, relevant_title):
+@pytest.mark.parametrize('trial', range(5))
+def test_followup_retries_wrong_domain_before_answering(service, trial, previous, reply, followup, domain, relevant_title):
     sid = service.create(ACTOR, {})['session_id']
     service.model.complete.return_value = plan('knowledge')
     service.model.answer.return_value = {
@@ -1049,6 +1049,13 @@ def test_followup_retries_wrong_domain_before_answering(service, previous, reply
                 assert chat(service, sid, question, f'domain-invoice-{index}')['status'] == 'answered'
     service.model.answer.reset_mock()
     service.model.answer.side_effect = evidence_answer
+    service.model.complete.return_value = [
+        plan('knowledge'),
+        plan('knowledge', 'followup', question='如何重新签署合同？'),
+        plan('knowledge', 'clarify', clarification='请补充具体对象'),
+        plan('out_of_scope'),
+        'invalid JSON',
+    ][trial]
     with patch('app.chains.retrieve', side_effect=[found(wrong), found(correct)]) as retrieve_mock:
         result = chat(service, sid, followup, 'domain-followup')
     assert retrieve_mock.call_count == 2, (retrieve_mock.call_args_list, result)
@@ -1114,7 +1121,8 @@ def test_advance_invoice_repeat_uses_explicit_limit_after_wrong_hits(service):
     assert not reply['actions']
 
 
-def test_invoice_quota_chain_never_clarifies_with_last_verified_subject(service):
+@pytest.mark.parametrize('trial', range(5))
+def test_invoice_quota_chain_never_clarifies_with_last_verified_subject(service, trial):
     sid = service.create(ACTOR, {})['session_id']
     rule = next(row for row in service.knowledge.rows.values() if '申请预开发票' in row['title'])
     safe = {'evidence': [rule], 'retrieval': {'matched': True}}
@@ -1137,7 +1145,8 @@ def test_invoice_quota_chain_never_clarifies_with_last_verified_subject(service)
         assert not reply['actions']
 
 
-def test_quota_without_context_offers_two_specific_choices(service):
+@pytest.mark.parametrize('trial', range(5))
+def test_quota_without_context_offers_two_specific_choices(service, trial):
     sid = service.create(ACTOR, {})['session_id']
     with patch('app.chains.retrieve') as search:
         reply = chat(service, sid, '额度怎么提升？', 'ambiguous-quota')
@@ -1172,3 +1181,21 @@ def test_business_prose_reaches_observer_before_model_finishes(service):
                               observer=events.append)
     assert result['answer'] == first + second
     assert [event['text'] for event in events if event['type'] == 'delta'] == ['进入', '费用中心。', second]
+
+
+
+@pytest.mark.parametrize('trial', range(5))
+def test_minimal_curl_uses_active_customer_example_five_times(service, trial):
+    sid = service.create(ACTOR, {})['session_id']
+    service.model.complete.side_effect = AssertionError('The verified example must skip the classifier')
+    with patch('app.chains.retrieve') as search:
+        reply = chat(service, sid, '给我一个最简单的cURL调用示例。', 'minimal-curl-example')
+    search.assert_not_called()
+    assert reply['status'] == 'answered'
+    assert reply['retrieval']['method'] == 'verified_api_example'
+    assert not reply['actions']
+    for expected in ('curl', 'https://api.smarttitu.cn/v1/chat/completions',
+                     'Authorization: Bearer', '"messages"', '<模型ID>'):
+        assert expected in reply['answer']
+    for rejected in ('--ssl-revoke', 'doubao', '豆包', '"input"'):
+        assert rejected not in reply['answer']

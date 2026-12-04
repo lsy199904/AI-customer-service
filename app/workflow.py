@@ -343,6 +343,11 @@ class SupportWorkflow:
                     if source:
                         return {'evidence': [source], 'retrieval': {'matched': True,
                                 'method': 'public_api_error_reference', 'query': question}}
+                if endpoint:
+                    sample = example_answer(endpoint, self.service.knowledge.rows.values())
+                    if sample:
+                        return {'evidence': [sample[1]], 'retrieval': {'matched': True,
+                                'method': 'verified_api_example', 'query': f'/v1/{endpoint} cURL 请求示例'}}
                 if resolution.get('subqueries') and not assistance.get('query'):
                     from .deadlines import RetrievalTimeout
                     evidence, indexes, parts, failures = [], {}, [], []
@@ -385,12 +390,14 @@ class SupportWorkflow:
                 normalized=resolution.get('normalized_query')
                 picked,preferred=recommended_selection(self.service.knowledge,state['question'] if normalized else query,state['history'])
                 resolved=picked if preferred or not normalized else query
-                from .customer_evidence import (advance_invoice_limit_evidence, evidence_domains as business_domains,
-                                                guard_followup_evidence)
-                domains = business_domains(query)
+                from .customer_evidence import (evidence_domains as business_domains, guard_followup_evidence,
+                                                verified_followup_reference)
+                domains = business_domains(resolution.get('bound_entity') or query)
                 domain = next(iter(domains)) if len(domains) == 1 and (
                     resolution['kind'] == 'followup' or '按账单开票' in query and query != question
                 ) else None
+                if resolution.get('bound_entity'):
+                    resolved, preferred = query, None
                 found=retrieve(self.service.knowledge,resolved,preferred_id=preferred) if preferred else retrieve(self.service.knowledge,resolved)
                 postpaid_invoice = domain == 'invoice' and '后付费' in query and '按账单' in query
                 found = guard_followup_evidence(found, domain, postpaid_invoice=postpaid_invoice)
@@ -411,8 +418,8 @@ class SupportWorkflow:
                     retry_query=state['question']
                 if resolution['kind']=='independent':
                     retry_query = explicit_http_status(state['question']) or retry_query
-                if domain and not found['evidence'] and (retry_query == resolved
-                        or domain not in business_domains(retry_query or '')):
+                if domain and (not found['evidence'] or weak_evidence) and (retry_query == resolved
+                        or business_domains(retry_query or '') != {domain}):
                     if domain == 'api_key' and re.search(r'重新生成|重新创建|轮换', question):
                         retry_query = f'{query.rstrip("？?。")} 创建新密钥 轮换'
                     else:
@@ -422,11 +429,14 @@ class SupportWorkflow:
                     check()
                     retry=guard_followup_evidence(retrieve(self.service.knowledge,retry_query), domain,
                                                   postpaid_invoice=postpaid_invoice)
-                    if domain == 'invoice' and not postpaid_invoice and not retry['evidence']:
-                        source = advance_invoice_limit_evidence(query, self.service.knowledge.rows.values())
+                    if domain and not retry['evidence']:
+                        source = verified_followup_reference(
+                            domain, query, question, self.service.knowledge.rows.values())
                         if source:
-                            retry = {'evidence': [source], 'retrieval': {'matched': True,
-                                     'method': 'verified_invoice_limit_reference', 'query': retry_query}}
+                            retry = guard_followup_evidence({
+                                'evidence': [source], 'retrieval': {'matched': True,
+                                'method': 'verified_followup_reference', 'query': retry_query},
+                            }, domain, postpaid_invoice=postpaid_invoice)
                     if retry['evidence'] and (not weak_evidence or not partial_only(retry)):
                         found,resolved=retry,retry_query
                 if not found['evidence'] and not assistance.get('query'):
@@ -689,8 +699,12 @@ class SupportWorkflow:
                                                  if domains & business_domains(title)]
                         if len(values['suggestions']) < 2:
                             values['suggestions'] = []
+                from .customer_evidence import requested_example
+                if requested_example(state['question']):
+                    values['suggestions'] = [title for title in values['suggestions']
+                                             if re.search(r'cURL|请求示例|API.*接入', title, re.I)]
                 if values['suggestions']:
-                    values['answer'] = '您是想问下面哪一项？'
+                    values['answer'] = '请选择您要查看的 API 请求示例。' if requested_example(state['question']) else '您是想问下面哪一项？'
                 else:
                     values['answer'] = '我暂时没有找到对应资料，您可以联系人工客服核实。'
         if values['suggestions'] and state['intent'] not in ('sensitive','out_of_scope') and not state['retrieval_failed']:

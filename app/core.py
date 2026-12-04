@@ -240,7 +240,7 @@ class Knowledge:
             score = score * (0.5+coverage) + title_overlap*5
             if score >= 5:
                 scored.append((score, {**self.rows[key],'_similarity':round(similarity,4),'_coverage':round(coverage,4)}, coverage))
-        scored.sort(key=lambda x: x[0], reverse=True)
+        scored.sort(key=lambda x: (-x[0], x[1]['id']))
         return scored[:limit]
 
 
@@ -387,7 +387,7 @@ class Model:
             call_options=model_options() or {}
             model=init_chat_model(model_name,model_provider='openai',base_url=model_url,
                 api_key=model_key,http_client=client(),http_async_client=async_client(),timeout=remaining(call_options.get('timeout',45)),max_retries=0,
-                max_tokens=call_options.get('max_tokens',int(os.getenv('MODEL_MAX_TOKENS','2048'))),temperature=0.1,stream_usage=True,http_socket_options=(),**options)
+                max_tokens=call_options.get('max_tokens',int(os.getenv('MODEL_MAX_TOKENS','2048'))),temperature=0 if role in ('query_context', 'answer', 'evidence_selection') else 0.1,stream_usage=True,http_socket_options=(),**options)
             from langsmith import tracing_context
             started=time.monotonic();size=0;chunks=[]
             with tracing_context(enabled=False):

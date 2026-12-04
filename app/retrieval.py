@@ -107,7 +107,7 @@ def lexical_ranking(question,rows):
 def fuse(question,ranked,minimum,top_k):
     signals=lexical_ranking(question,ranked)
     dense=[s for s in signals if s['dense']>=minimum][:top_k]
-    lexical=sorted([s for s in signals if s['lexical_eligible']],key=lambda s:(s['title_match'],s['lexical']),reverse=True)[:top_k]
+    lexical=sorted([s for s in signals if s['lexical_eligible']],key=lambda s:(-s['title_match'],-s['lexical'],s['row']['id']))[:top_k]
     pool={}
     for channel,ranking in (('dense',dense),('bm25',lexical)):
         for rank,signal in enumerate(ranking,1):
@@ -115,4 +115,4 @@ def fuse(question,ranked,minimum,top_k):
             if key not in pool:pool[key]={**signal,'rrf':0.0,'channels':[]}
             pool[key]['rrf']+=1/(60+rank)
             pool[key]['channels'].append(channel)
-    return sorted(pool.values(),key=lambda s:(s['title_match'],s['rrf'],s['dense']),reverse=True)[:top_k*2]
+    return sorted(pool.values(),key=lambda s:(-s['title_match'],-s['rrf'],-s['dense'],s['row']['id']))[:top_k*2]

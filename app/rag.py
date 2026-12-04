@@ -140,7 +140,7 @@ class RerankerClient:
             if isinstance(score,bool) or not isinstance(score,(int,float)) or not math.isfinite(score):raise RAGError('Reranker评分无效')
             seen.add(index);ranked.append((index,float(score)))
         if len(seen)!=len(documents):raise RAGError('Reranker未返回全部候选,请核对接口')
-        return sorted(ranked,key=lambda r:r[1],reverse=True)
+        return sorted(ranked,key=lambda r:(-r[1],r[0]))
 
 SQLITE_SCHEMA='''
 PRAGMA journal_mode=WAL;
@@ -337,7 +337,7 @@ class SemanticKnowledge:
         query=normalized_vector(self.embedder.embed([question])[0]);check()
         if self.vectors is None:
             if any(len(vector)!=len(query) for _,vector in rows):raise RAGError('查询向量与索引维度不同,请重建')
-            ranked=sorted([(sum(a*b for a,b in zip(query,vector)),record) for record,vector in rows],key=lambda x:x[0],reverse=True)
+            ranked=sorted([(sum(a*b for a,b in zip(query,vector)),record) for record,vector in rows],key=lambda x:(-x[0],x[1]['id']))
         else:
             records = [row for row, _ in rows]
             active_revisions = {(row['document_id'], row['revision']) for row in records}
@@ -346,7 +346,7 @@ class SemanticKnowledge:
                         and (row['document_id'], row['revision']) in active_revisions]
             scores = (self.vectors.search(query, records, c.top_k, excluded_ids=excluded)
                       if excluded else self.vectors.search(query, records, c.top_k))
-            ranked=sorted([(scores.get(record['id'],-1.0),record) for record,_ in rows],key=lambda x:x[0],reverse=True)
+            ranked=sorted([(scores.get(record['id'],-1.0),record) for record,_ in rows],key=lambda x:(-x[0],x[1]['id']))
         report['similarity']=round(ranked[0][0],4)
         report['similarity_knowledge_id']=ranked[0][1]['id']
         report['query']=question

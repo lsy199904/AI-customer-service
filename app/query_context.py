@@ -74,7 +74,7 @@ def dependent(question):
 
 
 _SHORT_CONTINUATION = re.compile(
-    r'(?:那(?:么)?[，, ]*)?(?:(?:这|那)(?:个|次)(?:还能改吗|还能重新生成吗|怎么办)|怎么办|怎么处理|(?:还|也)?能(?:再|继续)?(?:重新生成|重新创建|重建|轮换|修改|改|申请|开票|开|提交|办理|使用|用)(?:一次|多次)?(?:吗|么)|(?:这个|那个|这次|那次|线下那种)呢|(?:还是)?收不到验证码(?:呢|怎么办)|(?:这个|那个)?额度可以多次申请吗|超了(?:一次)?还能再开吗|呢)[？?。]*'
+    r'(?:那(?:么)?[，, ]*)?(?:(?:这|那)个\s*[Kk]ey\s*(?:能|可以)放(?:在)?前端(?:吗|么)|(?:这|那)(?:个|次)(?:还能改吗|还能重新生成吗|怎么办)|怎么办|怎么处理|(?:还|也)?能(?:再|继续)?(?:重新生成|重新创建|重建|轮换|修改|改|申请|开票|开|提交|办理|使用|用)(?:一次|多次)?(?:吗|么)|(?:这个|那个|这次|那次|线下那种)呢|(?:还是)?收不到验证码(?:呢|怎么办)|(?:这个|那个)?额度可以多次申请吗|超了(?:一次)?还能再开吗|呢)[？?。]*'
 )
 _PREVIOUS_ENTITIES = (
     ('提前开票', r'提前开票|预开发票|预开票'),
@@ -112,10 +112,10 @@ def recent_assistant_anchor(question, recent, previous_query=''):
                          if (match := re.search(pattern, previous[0]['content'], re.I))]
         if len(user_entities) == 1:
             return user_entities[0]
-    if previous_query and quota_followup(question):
+    if previous_query:
         bound = [(entity, pattern) for entity, pattern in _PREVIOUS_ENTITIES
                  if re.search(pattern, previous_query, re.I)]
-        if len(bound) == 1 and bound[0][0] in ('提前开票', '模型调用限额'):
+        if len(bound) == 1:
             entity, pattern = bound[0]
             quote = last['content'].strip()[:60]
             if quote:
@@ -250,7 +250,7 @@ ROUTING_PROMPT = '''【角色与任务】你是 SmartTITU 智能客服的意图�
 pending_clarification 存在时，先判断本轮是否在回答上一轮的澄清问题。能确定用户选了哪个主题时，按 knowledge + followup 补成独立检索问句，短语或选项名也可以完成澄清。仍缺少关键条件时，只问缺失的那一项。用户明确换题时，按新问题处理。
 口语提问、办理下一步和故障排查可在 retry_query 提供一个自包含的等义检索问题，完整保留用户条件。请求代码、命令或配置示例时，在 retry_query 提供包含示例类型和已知业务对象的检索问句，查找实际请求或配置示例；保留用户指定的端点、语言和模型，未指定时不要猜。仅在通用流程资料能帮助回答时填写 flow_id。具体政策、数值、报错细节或实时状态需要专门证据，不使用通用流程代替。flow_id 和 choices 仅可使用系统已登记的流程编号，未确定时保留空值。
 同一轮有两到三个需要分别查资料的产品问题时，按原顺序把自包含的检索问句填进 subqueries。保留每个子问题各自的限定。例如同时问开票和 API 的 cURL 示例，应分别检索。单一问题、同义改写或必须一起理解的条件留空；范围外的问题不写进 subqueries。
-【输出契约】evidence 仅在 handoff、complaint 或 account_status 时填写，必须从本轮摘录能独立表明用户请求相应帮助的完整片段。澄清时用 clarification 填写用户可以直接回答的问题。只输出约定 JSON。
+【输出契约】evidence 仅在 handoff、complaint 或 account_status 时填写，必须从本轮摘录能独立表明用户请求相应帮助的完整片段。澄清时用 clarification 填写用户可以直接回答的问题。只输出约定 JSON。latest_assistant_entity 存在时，question 必须显式写出该对象，禁止带入其他域或输出澄清。例如“还能重新生成吗”绑定 API Key，不能改写成合同重新签署。
 {"intent":"knowledge","kind":"independent","question":"","normalized_query":"","retry_query":"","subqueries":[],"clarification":"","history_query":"","context_reference":"","context_index":null,"choices":[],"flow_id":"","evidence":""}
 '''
 
@@ -348,14 +348,20 @@ def interpret(model, question, history, diagnostics=None, *, lookup=None, single
         entity, pattern, quote, index = assistant_anchor
         payload['latest_assistant_entity'] = {'entity': entity, 'quote': quote, 'index': index}
 
-    def bound_quota_resolution():
-        return _validate_interpretation({
-            'intent': 'knowledge', 'kind': 'followup', 'question': f'{entity}：{question}',
+    def bound_resolution():
+        qualifier = ('失效后' if entity == 'API Key' and '失效' in
+                     (previous_query or (recent[-2]['content'] if len(recent) > 1 else '')) else '')
+        return validate_bound({
+            'intent': 'knowledge', 'kind': 'followup', 'question': f'{entity}{qualifier}：{question}',
             'context_reference': quote, 'context_index': index,
-        }, question, history, payload)
+        })
 
-    locked_quota = bool(assistant_anchor and quota_followup(question)
-                        and entity in ('提前开票', '模型调用限额'))
+    def validate_bound(data):
+        result = _validate_interpretation(data, question, history, payload)
+        if result['kind'] == 'followup' and assistant_anchor:
+            result['bound_entity'] = entity
+        return result
+
     if single_turn:
         payload['history_policy'] = '只可使用提供的上一轮问答。追问必须引用原文及其 index。上一轮无法确认对象时用 clarify，不使用 lookup。'
     explicit_recall = re.match(r'^(?:回到|继续聊)(?:刚才|之前|昨天|前天)?(?:的|那个)?(.{2,100})', question)
@@ -390,8 +396,8 @@ def interpret(model, question, history, diagnostics=None, *, lookup=None, single
             if attempt:
                 options['timeout'] = timeout - (time.monotonic() - started)
                 if options['timeout'] <= 0:
-                    if locked_quota:
-                        return bound_quota_resolution()
+                    if assistant_anchor:
+                        return bound_resolution()
                     raise TimeoutError('conversation interpretation deadline')
             try:
                 with purpose('query_context'):
@@ -452,24 +458,21 @@ def interpret(model, question, history, diagnostics=None, *, lookup=None, single
                         continue
                     data.update(intent='knowledge',kind='independent',flow_id=None,subqueries=[])
                 if assistant_anchor:
+                    from .customer_evidence import evidence_domains
                     rewritten = data.get('question')
+                    domain = evidence_domains(entity)
                     anchored = (data.get('intent') == 'knowledge' and data.get('kind') == 'followup'
-                                and isinstance(rewritten, str)
-                                and re.search(pattern, rewritten, re.I))
+                                and isinstance(rewritten, str) and re.search(pattern, rewritten, re.I)
+                                and (not domain or evidence_domains(rewritten) == domain))
                     if not anchored and not attempt:
                         payload['routing_feedback'] = (
-                            '本轮是短追问。请用 latest_assistant_entity 补全业务对象，'
-                            '保留本轮动作，并用该字段的 quote 和 index 标注出处。'
+                            '本轮是短追问。必须用 latest_assistant_entity 补全唯一业务对象并直接检索，'
+                            '保留本轮动作，不得加入其他业务域。'
                         )
                         continue
-                    if not anchored and locked_quota:
-                        return bound_quota_resolution()
                     if not anchored:
-                        previous_user = recent[-2]['content'] if len(recent) > 1 and recent[-2]['role'] == 'user' else ''
-                        qualifier = '失效后' if entity == 'API Key' and '失效' in previous_user else ''
-                        data = {'intent': 'knowledge', 'kind': 'followup',
-                                'question': f'{entity}{qualifier}：{question}'}
-                    data.update(context_reference=quote, context_index=index)
+                        return bound_resolution()
+                    data.update(context_reference=quote, context_index=index, subqueries=[])
                 if single_turn and data.get('kind') == 'lookup':
                     return single_turn_clarification(question)
                 if (single_turn and data.get('kind') in {'followup', 'mixed'}
@@ -482,7 +485,7 @@ def interpret(model, question, history, diagnostics=None, *, lookup=None, single
                                     for item in payload['recent_messages'])):
                         return single_turn_clarification(question)
                 if data.get('kind') != 'lookup':
-                    return _validate_interpretation(data, question, history, payload)
+                    return validate_bound(data)
                 if attempt or lookup is None or 'older_messages' in payload:
                     raise ValueError('invalid history lookup')
                 search = data.get('history_query')
@@ -494,8 +497,8 @@ def interpret(model, question, history, diagnostics=None, *, lookup=None, single
                     diagnostics.append({'stage': 'history_lookup', 'messages': len(older)})
             except (ValueError, TypeError, AttributeError) as error:
                 if attempt or str(error)=='invalid history lookup':
-                    if locked_quota:
-                        return bound_quota_resolution()
+                    if assistant_anchor:
+                        return bound_resolution()
                     raise
                 reason = resolution_error_code(error)
                 if reason in {'lost current numeric condition', 'invented numeric condition', 'conflicting old date'}:
@@ -507,8 +510,8 @@ def interpret(model, question, history, diagnostics=None, *, lookup=None, single
             except Exception as error:
                 category=safe_provider_error(error)['provider_category']
                 if attempt or category not in {'timeout','connection_error','provider_server_error','api_error'}:
-                    if locked_quota:
-                        return bound_quota_resolution()
+                    if assistant_anchor:
+                        return bound_resolution()
                     raise
                 if diagnostics is not None:
                     diagnostics.append({'stage':'classification_retry','reason':category})
