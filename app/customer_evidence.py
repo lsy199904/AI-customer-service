@@ -103,3 +103,46 @@ def with_invoice_precondition(question, answer, evidence):
     if supported and not re.search(r'(?:仅|只有|须|必须|需)[^。；\n]{0,30}充值成功', answer):
         return '仅【充值成功】且可开票的充值记录可申请充值后开票。\n\n' + answer
     return answer
+
+
+_BUSINESS_DOMAINS = {
+    'api_key': r'API[ -]?Key|API\s*密钥|密钥管理|创建密钥|轮换密钥',
+    'invoice': r'发票|开票',
+    'login': r'登录|忘记密码|找回密码|重置密码|短信验证码',
+    'contract': r'签约|合同|合约|签署',
+}
+
+
+def business_domains(text):
+    return {key for key, pattern in _BUSINESS_DOMAINS.items() if re.search(pattern, text, re.I)}
+
+
+def guard_followup_evidence(found, domain, *, postpaid_invoice=False):
+    """Reject a mismatched leading result and drop any mixed-domain tail."""
+    if not domain or not found['evidence']:
+        return found
+    def compatible(title):
+        return domain in business_domains(title) and not (
+            postpaid_invoice and re.search(r'预付费|充值后|充值记录|预开发票', title)
+            and not re.search(r'后付费|按账单', title))
+
+    rows = found['evidence']
+    eligible = [row for row in rows if compatible(row.get('title', ''))]
+    report = found['retrieval']
+    hits = report.get('hits', ())
+    leading = hits[0][1] if hits else rows[0]
+    ranked = next((row for row in report.get('_candidate_decisions', ())
+                   if row.get('rerank_passed') and row.get('rerank_score') is not None
+                   and row.get('reason') not in ('example_not_runtime_capability',
+                                                 'proxy_troubleshooting_not_public_api_evidence')), None)
+    ranked_domains = business_domains(ranked['title']) if ranked else set()
+    if not compatible(leading.get('title', '')) or (ranked_domains and not compatible(ranked['title'])):
+        eligible = []
+    eligible_ids = {row['id'] for row in eligible}
+    return {**found, 'evidence': eligible, 'retrieval': {
+        **report, 'matched': bool(eligible),
+        'hits': [hit for hit in hits if hit[1]['id'] in eligible_ids],
+        '_suggestion_titles': [title for title in report.get('_suggestion_titles', ())
+                               if compatible(title)],
+        **({} if eligible else {'reason': 'followup_domain_mismatch'}),
+    }}

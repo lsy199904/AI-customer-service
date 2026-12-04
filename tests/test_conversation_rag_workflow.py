@@ -1017,3 +1017,65 @@ def test_colloquial_curl_request_is_not_sent_to_clarification_model(service):
     assert '"messages"' in reply['answer']
     assert '<模型ID>' in reply['answer']
     assert not reply['actions']
+
+
+@pytest.mark.parametrize(('previous', 'reply', 'followup', 'domain', 'relevant_title'), [
+    ('API Key 失效了怎么办？', '请检查 API Key 是否仍然有效。', '还能重新生成吗？', 'API Key', '定期轮换密钥'),
+    ('提前开票最高多少？', '可以在费用中心申请提前开票。', '那我们按账单开票呢？', '按账单开票', '后付费-按账单申请开票'),
+    ('发票抬头填错了怎么办？', '请在费用中心核对发票抬头。', '还能改吗？', '发票抬头', '发票抬头-编辑'),
+    ('忘记密码怎么办？', '找回密码时需要登录验证码。', '收不到验证码呢？', '登录验证码', '企业服务门户-找回密码'),
+])
+def test_followup_retries_wrong_domain_before_answering(service, previous, reply, followup, domain, relevant_title):
+    sid = service.create(ACTOR, {})['session_id']
+    service.model.complete.return_value = plan('knowledge')
+    service.model.answer.return_value = {
+        'answerable': True, 'answer': reply, 'citation_ids': [], 'image_ids': [],
+    }
+    correct = next(row for row in service.knowledge.rows.values() if relevant_title in row['title'])
+    wrong = {'id': 'wrong-domain', 'title': '合同重新签署', 'content': '前往合同详情页重新签署。'}
+    def found(row):
+        return {'evidence': [row], 'retrieval': {'matched': True, 'hits': [(0.9, row, 0.9)]}}
+    earlier = {
+        'API Key': ('如何创建API Key？', '这个Key能放前端吗？'),
+        '发票抬头': ('怎么申请发票？',),
+    }
+    with patch('app.chains.retrieve', return_value=found(correct)):
+        for index, question in enumerate(earlier.get(domain, ())):
+            assert chat(service, sid, question, f'domain-earlier-{index}')['status'] == 'answered'
+        assert chat(service, sid, previous, 'domain-initial')['status'] == 'answered'
+        if domain == '按账单开票':
+            for index, question in enumerate(('那这个额度可以多次申请吗？', '超了一次还能再开吗？')):
+                assert chat(service, sid, question, f'domain-invoice-{index}')['status'] == 'answered'
+    service.model.answer.reset_mock()
+    service.model.answer.side_effect = evidence_answer
+    with patch('app.chains.retrieve', side_effect=[found(wrong), found(correct)]) as retrieve_mock:
+        result = chat(service, sid, followup, 'domain-followup')
+    assert retrieve_mock.call_count == 2, (retrieve_mock.call_args_list, result)
+    assert all(domain in call.args[1] for call in retrieve_mock.call_args_list)
+    assert result['status'] == 'answered'
+    assert '合同' not in result['answer']
+    assert service.model.answer.call_args.args[2][0]['id'] == correct['id']
+
+
+def test_domain_guard_rejects_mismatched_rerank_top_even_after_selector():
+    from app.customer_evidence import guard_followup_evidence
+
+    row = {'id': 'allowed', 'title': 'API Key 管理'}
+    result = guard_followup_evidence({
+        'evidence': [row],
+        'retrieval': {'matched': True, '_candidate_decisions': [
+            {'title': '合同重新签署', 'rerank_passed': True, 'rerank_score': 0.95},
+        ]},
+    }, 'api_key')
+    assert not result['evidence']
+    assert result['retrieval']['reason'] == 'followup_domain_mismatch'
+
+
+def test_postpaid_invoice_does_not_use_prepaid_invoice_top_hit():
+    from app.customer_evidence import guard_followup_evidence
+
+    row = {'id': 'prepaid', 'title': '预付费-预开发票'}
+    result = guard_followup_evidence(
+        {'evidence': [row], 'retrieval': {'matched': True}}, 'invoice', postpaid_invoice=True,
+    )
+    assert not result['evidence']

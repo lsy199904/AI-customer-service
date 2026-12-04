@@ -52,6 +52,8 @@ def explicit_billing_query(question):
     """Resolve an explicit invoice question without using an older payment subject."""
     if not re.search(r'预付费|后付费|充值后|按账单', question):
         return None
+    if re.fullmatch(r'(?:那(?:么)?[，, ]*)?(?:我们|我们是|后付费客户)?按账单(?:预开|开)票[呢？?。]*', question.strip()):
+        return '后付费客户如何按账单开票？'
     if not re.search(r'怎么|如何|怎样|在哪|能否|可以|多少|几次', question):
         return None
     if re.search(r'开票|发票', question):
@@ -72,14 +74,16 @@ def dependent(question):
 
 
 _SHORT_CONTINUATION = re.compile(
-    r'(?:那(?:么)?[，, ]*)?(?:怎么办|怎么处理|(?:还|也)?能(?:再|继续)?(?:申请|开票|开|提交|办理|使用|用)(?:一次|多次)?(?:吗|么)|(?:这个|那个|这次|那次|线下那种)呢|呢)[？?。]*'
+    r'(?:那(?:么)?[，, ]*)?(?:怎么办|怎么处理|(?:还|也)?能(?:再|继续)?(?:重新生成|重新创建|重建|轮换|修改|改|申请|开票|开|提交|办理|使用|用)(?:一次|多次)?(?:吗|么)|(?:这个|那个|这次|那次|线下那种)呢|(?:还是)?收不到验证码(?:呢|怎么办)|(?:这个|那个)?额度可以多次申请吗|超了(?:一次)?还能再开吗|呢)[？?。]*'
 )
 _PREVIOUS_ENTITIES = (
     ('提前开票', r'提前开票|预开发票|预开票'),
     ('充值后开票', r'充值后开票|充值记录开票|充值记录/开票'),
     ('按账单开票', r'按账单开票|账单开票|后付费开票'),
     ('模型调用限额', r'模型调用限额|模型调用配额|调用限额|调用配额'),
-    ('API Key', r'API[ -]?Key|API密钥'),
+    ('API Key', r'API[ -]?Key|API\s*密钥'),
+    ('发票抬头', r'发票抬头|开票抬头'),
+    ('登录验证码', r'登录验证码|短信验证码|找回密码|忘记密码'),
     ('企业认证', r'企业认证'),
     ('账单支付', r'账单支付|账单缴费'),
 )
@@ -92,11 +96,15 @@ def recent_assistant_anchor(question, recent):
     last = recent[-1]
     if last['role'] != 'assistant' or last.get('status') not in (None, 'answered') or last.get('intent') in ('clarification', 'history'):
         return None
-    matches = [(entity, pattern, match.group()) for entity, pattern in _PREVIOUS_ENTITIES
-               if (match := re.search(pattern, last['content'], re.I))]
+    previous = recent[-2:] if len(recent) > 1 and recent[-2]['role'] == 'user' else [last]
+    matches = []
+    for entity, pattern in _PREVIOUS_ENTITIES:
+        for message in reversed(previous):
+            if match := re.search(pattern, message['content'], re.I):
+                matches.append((entity, pattern, match.group(), message['index']))
+                break
     if len(matches) == 1:
-        entity, pattern, quote = matches[0]
-        return entity, pattern, quote, last['index']
+        return matches[0]
     return None
 
 
@@ -213,7 +221,7 @@ ROUTING_PROMPT = '''【角色与任务】你是 SmartTITU 智能客服的意图�
 【上下文与改写】普通业务问答只用 recent_messages 中最近不超过六轮的最后相关业务主题补全指代。current_business_context 只有能在这段近期原文中找到对应主题时才可用于消歧。更早的情景记录只用于背景，不能补全普通业务问题或当作本轮事实。用户明确要求回顾历史时，可通过历史回顾分支查找。历史很长或有多个旧话题本身不构成澄清理由。kind 选择 independent、followup、mixed、clarify 或 lookup。完整问题保留原话。追问根据最近相关消息补全所指，优先使用用户最新说明，保留已完成阶段、金额、时间、报错、主体和限制。前一轮的意图不会延续到明确的新主题。历史只帮助理解，历史助手答复中的业务结论与数值不作为事实。
 只有本轮确实有承接前文的内容，或用户回答上一轮澄清，才能用 followup；此时在 context_reference 摘录相关历史消息中能确认所指的原话。仅有残缺输入或语法片段时，不得靠历史替用户造问题。用户明确说明了新的主题和想问的事时，按 independent，禁止把它改写成旧主题。
 先从本轮确认业务对象和想问的事。两者都明确时用 independent，原话清楚时直接用原问；例如“提前开票最高多少？”只问开票金额上限，不能带入旧话题的调用限额或增添申请次数。
-有指代或关键对象省略时，从最新消息向前找，优先绑定最近一个能解释所指的明确业务对象，并在 context_reference 摘录含该对象的原话，在 context_index 填该消息的 index。上一轮已谈提前开票时，“那这个额度可以多次申请吗？”只补全为“提前开票可以多次申请吗？”；上一轮明确谈模型调用限额时，同一句话指调用限额。仅共享“额度”“申请”等词不能确认指代。近期历史中仍有多个合理对象时，只澄清一次，有可区分的候选时列两到三个具体选项。改写只补齐本轮缺失的信息，不从历史填入未经证实的规则或额外问题。遇到“还能再开吗”“怎么办”“那次呢”等短追问，先读最近一轮客服答复中明确提到的业务实体，再结合本轮动作改写，不能只看上一条用户消息。latest_assistant_entity 只作为指代依据，金额、日期与规则仍需重新检索。
+有指代或关键对象省略时，从最新消息向前找，优先绑定最近一个能解释所指的明确业务对象，并在 context_reference 摘录含该对象的原话，在 context_index 填该消息的 index。上一轮已谈提前开票时，“那这个额度可以多次申请吗？”只补全为“提前开票可以多次申请吗？”；上一轮明确谈模型调用限额时，同一句话指调用限额。仅共享“额度”“申请”等词不能确认指代。近期历史中仍有多个合理对象时，只澄清一次，有可区分的候选时列两到三个具体选项。改写只补齐本轮缺失的信息，不从历史填入未经证实的规则或额外问题。遇到“还能再开吗”“怎么办”“那次呢”等短追问，先读最近一轮客服答复中明确提到的业务实体，再结合本轮动作改写，不能只看上一条用户消息。latest_assistant_entity 只作为指代依据，金额、日期与规则仍需重新检索。最近一轮用户和客服能唯一确定对象时，改写必须写出该实体，直接检索；动作词“重新生成”不能另选合同等对象。明确提出同域新动作或对象（如按账单开票）时保留新条件。只有多个同等可能对象才澄清。
 独立产品问题如有明显错拼、口语或缺省表达，且主体与需求足够明确，在 normalized_query 写一个适合优先检索的独立问句。只纠正有把握的产品名或术语、补出用户已表达的需求，保留原有的产品、功能、对象、否定、金额、时间和报错等条件。不要从旧话题补入本轮未表达的需求，也不要擅改像型号、版本或错误码的标识。原话已清楚时留空。疑似本平台产品名或术语但只有名称、还看不出想问什么时，选择 knowledge + clarify，说明可能的含义，再问一个具体问题。仅在毫无可辨含义时用 unclear_input。
 已给付费类型和开票动作时直接检索；“充值后怎么开票”的动作是开票，充值只是前置条件。用户描述困难时，能从会话确定业务就给出对应检索问法。业务不明确且可能影响下一步时，只澄清一个关键点。能用通用流程回答时无需索要具体订单、账号或支付方式。choices 仅列可能解决本轮歧义的流程，最多三个。只有用户明确请求回顾以往对话时才使用 intent=history 和 lookup，history_query 填简短主题词或日期。older_messages 只用于回顾用户实际说过的话。
 pending_clarification 存在时，先判断本轮是否在回答上一轮的澄清问题。能确定用户选了哪个主题时，按 knowledge + followup 补成独立检索问句，短语或选项名也可以完成澄清。仍缺少关键条件时，只问缺失的那一项。用户明确换题时，按新问题处理。
@@ -419,8 +427,10 @@ def interpret(model, question, history, diagnostics=None, *, lookup=None, single
                         )
                         continue
                     if not anchored:
+                        previous_user = recent[-2]['content'] if len(recent) > 1 and recent[-2]['role'] == 'user' else ''
+                        qualifier = '失效后' if entity == 'API Key' and '失效' in previous_user else ''
                         data = {'intent': 'knowledge', 'kind': 'followup',
-                                'question': f'{entity}：{question}'}
+                                'question': f'{entity}{qualifier}：{question}'}
                     data.update(context_reference=quote, context_index=index)
                 if single_turn and data.get('kind') == 'lookup':
                     return single_turn_clarification(question)

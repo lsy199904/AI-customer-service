@@ -150,6 +150,9 @@ class SupportWorkflow:
             interpretation = {'question':question,'kind':'independent','flow_id':named_flow}
         elif explicit_history_request(question):
             intent = 'history'
+        elif billing_query and re.search(r'按账单(?:预开|开)票[呢？?。]*$', question):
+            intent = 'knowledge'
+            interpretation = {'intent': intent, 'question': billing_query, 'kind': 'independent'}
         elif api_request:
             intent = 'knowledge'
             interpretation = {'intent': intent, 'question': question, 'kind': 'independent'}
@@ -377,7 +380,14 @@ class SupportWorkflow:
                 normalized=resolution.get('normalized_query')
                 picked,preferred=recommended_selection(self.service.knowledge,state['question'] if normalized else query,state['history'])
                 resolved=picked if preferred or not normalized else query
+                from .customer_evidence import business_domains, guard_followup_evidence
+                domains = business_domains(query)
+                domain = next(iter(domains)) if len(domains) == 1 and (
+                    resolution['kind'] == 'followup' or '按账单开票' in query and query != question
+                ) else None
                 found=retrieve(self.service.knowledge,resolved,preferred_id=preferred) if preferred else retrieve(self.service.knowledge,resolved)
+                postpaid_invoice = domain == 'invoice' and '后付费' in query and '按账单' in query
+                found = guard_followup_evidence(found, domain, postpaid_invoice=postpaid_invoice)
                 def partial_only(result):
                     selected = [row.get('semantic_support') or {} for row in
                                 result['retrieval'].get('_candidate_decisions', []) if row.get('selected')]
@@ -395,14 +405,21 @@ class SupportWorkflow:
                     retry_query=state['question']
                 if resolution['kind']=='independent':
                     retry_query = explicit_http_status(state['question']) or retry_query
+                if domain and not found['evidence'] and (retry_query == resolved
+                        or domain not in business_domains(retry_query or '')):
+                    if domain == 'api_key' and re.search(r'重新生成|重新创建|轮换', question):
+                        retry_query = f'{query.rstrip("？?。")} 创建新密钥 轮换'
+                    else:
+                        retry_query = query if query != resolved else f"{query.rstrip('？?。')} 操作指引"
                 if (retry_query and retry_query!=resolved and (not found['evidence'] or weak_evidence)
                         and not assistance.get('query')):
                     check()
-                    retry=retrieve(self.service.knowledge,retry_query)
+                    retry=guard_followup_evidence(retrieve(self.service.knowledge,retry_query), domain,
+                                                  postpaid_invoice=postpaid_invoice)
                     if retry['evidence'] and (not weak_evidence or not partial_only(retry)):
                         found,resolved=retry,retry_query
                 if not found['evidence'] and not assistance.get('query'):
-                    if flow_id and (direct:=self._flow_evidence(flow_id,resolved)):
+                    if not domain and flow_id and (direct:=self._flow_evidence(flow_id,resolved)):
                         return direct
                 found['retrieval'].setdefault('query',resolved)
                 return found
@@ -649,6 +666,11 @@ class SupportWorkflow:
                     s.knowledge, state['question'], state['evidence'],
                     related_titles=state['retrieval'].get('_suggestion_titles', []),
                     include_defaults=False)[:3]
+                if state['retrieval'].get('reason') == 'followup_domain_mismatch':
+                    from .customer_evidence import business_domains
+                    domains = business_domains(state['retrieval'].get('query', ''))
+                    values['suggestions'] = [title for title in values['suggestions']
+                                             if domains & business_domains(title)]
                 if values['suggestions']:
                     values['answer'] = '您是想问下面哪一项？'
                 else:
