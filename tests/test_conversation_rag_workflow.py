@@ -1145,3 +1145,46 @@ def test_quota_without_context_offers_two_specific_choices(service):
     assert [action['message'] for action in reply['actions']] == [
         '如何提高模型调用限额？', '提前开票的金额上限是多少？',
     ]
+
+
+def test_business_prose_reaches_observer_before_model_finishes(service):
+    sid = service.create(ACTOR, {})['session_id']
+    service.model.complete.return_value = plan('knowledge')
+    source = next(row for row in service.knowledge.rows.values() if row['title'].endswith('客户充值流程'))
+    first = '进入费用中心。'
+    second = '在充值页面选择在线充值。'
+    row = {**source, 'content': first + second}
+    events = []
+
+    def answer(question, history, evidence, context):
+        emit = context['_on_delta']
+        emit('进入')
+        assert not any(event['type'] == 'delta' for event in events)
+        emit('费用中心。')
+        assert [event['text'] for event in events if event['type'] == 'delta'] == [first]
+        emit(second)
+        return {'answerable': True, 'answer': first + second, 'citation_ids': [row['id']], 'image_ids': []}
+
+    service.model.answer.side_effect = answer
+    with patch('app.chains.retrieve', return_value={'evidence': [row], 'retrieval': {'matched': True}}):
+        result = service.chat(ACTOR, sid, {'message': '怎么充值？', 'request_id': 'progressive-reply'},
+                              observer=events.append)
+    assert result['answer'] == first + second
+    assert [event['text'] for event in events if event['type'] == 'delta'] == [first, second]
+
+
+def test_progressive_reply_holds_invalid_later_sentence():
+    from app.grounding import VerifiedAnswerStream
+    from app.public_links import PublicLinks
+
+    first = '进入费用中心。'
+    corrected = '选择对公汇款。'
+    evidence = [{'content': first + corrected}]
+    output = []
+    stream = VerifiedAnswerStream(PublicLinks(), '怎么充值？', evidence, None, output.append)
+    stream.feed(first)
+    stream.feed('最低充值 500')
+    stream.feed(' 元。')
+    assert output == [first]
+    stream.finish(first + corrected)
+    assert output == [first, corrected]

@@ -96,3 +96,51 @@ def citation_ids(answer,evidence):
             # Prefer one record on ties; redundant mentions do not justify extra citations.
             selected.add(evidence[scores.index(best)]['id'])
     return [r['id'] for r in evidence if r['id'] in selected] or [evidence[0]['id']]
+
+
+class VerifiedAnswerStream:
+    """Emit checked prose prefixes while the model is still generating."""
+    _boundary = re.compile(r'[。！？；]|\n')
+
+    def __init__(self, links, question, evidence, guidance, emit):
+        self.question = question
+        self.evidence = evidence
+        self.guidance = guidance
+        self.emit = emit
+        self.sanitizer = links.stream()
+        self.pending = ''
+        self.sent = ''
+        self.paused = False
+
+    def feed(self, text):
+        if self.paused:
+            return
+        from .customer_evidence import unsafe_public_answer, with_invoice_precondition
+
+        self.pending += self.sanitizer.feed(text)
+        boundary = list(self._boundary.finditer(self.pending))
+        if not boundary:
+            return
+        end = boundary[-1].end()
+        candidate = self.sent + self.pending[:end]
+        # Keep code and links buffered until their delimiters are complete.
+        if candidate.count('`') % 2 or candidate.count('```') % 2 or re.search(r'\]\([^)]*$', candidate):
+            return
+        if (unsafe_public_answer(candidate)
+                or unsupported_business_facts(candidate, self.evidence, self.guidance)
+                or unsupported_literals(candidate, self.evidence, self.guidance)):
+            self.paused = True
+            return
+        if with_invoice_precondition(self.question, candidate, self.evidence) != candidate:
+            return
+        if candidate.strip():
+            self.emit(candidate[len(self.sent):])
+            self.sent = candidate
+            self.pending = self.pending[end:]
+
+    def finish(self, verified_answer):
+        # If generation was corrected, the complete event replaces the preview.
+        if verified_answer.startswith(self.sent):
+            remainder = verified_answer[len(self.sent):]
+            if remainder:
+                self.emit(remainder)
