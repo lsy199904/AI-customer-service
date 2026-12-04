@@ -549,25 +549,24 @@ class SupportWorkflow:
             from .public_links import PublicLinks
             link_stream=PublicLinks().stream()
             check_facts = not conversation
-            def safe_delta(text):
-                value=link_stream.feed(text)
-                if value:runtime.context.delta(value)
+            sent_delta = False
+
+            def forward_delta(text):
+                nonlocal sent_delta
+                runtime.context.check()
+                if value := link_stream.feed(text):
+                    runtime.context.delta(value)
+                    sent_delta = True
             interpretation=state.get('interpretation',{})
             resolved=state['retrieval'].get('query',state['question'])
             if (interpretation.get('kind') in ('followup','mixed') or interpretation.get('normalized_query')) and not state.get('guide_context'):
                 resolved=interpretation['question']
             evidence=generation_evidence(state['evidence'],bool(qr))
-            business_stream = None
-            if check_facts:
-                from .grounding import VerifiedAnswerStream
-                business_stream = VerifiedAnswerStream(PublicLinks(), resolved, evidence,
-                                                       state.get('guide_context'), runtime.context.delta)
-            on_delta = business_stream.feed if business_stream is not None else safe_delta
             context={**state['page_context'],'_intent':intent,'_media':state['candidates'],
                 '_resolved_question':resolved,
                 '_question_parts':state.get('question_parts',[]),
                 '_runtime_tools':sorted(s.tools.tools),
-                '_on_delta':on_delta if runtime.context.observer else None,
+                '_on_delta':forward_delta if runtime.context.observer else None,
                 '_guidance':state.get('guide_context'),'_reserved_qr':bool(qr)}
             history=[]
             if intent=='history':
@@ -578,9 +577,9 @@ class SupportWorkflow:
                     history=older+[item for item in history[-6:] if (item.get('created_at'),item['role']) not in observed]
             question=state.get('assistance',{}).get('resolved_question') or state['question']
             result=s.model.answer(question,history,evidence,context)
-            if not check_facts and runtime.context.observer:
-                tail=link_stream.finish()
-                if tail:runtime.context.delta(tail)
+            if runtime.context.observer and (tail := link_stream.finish()):
+                runtime.context.delta(tail)
+                sent_delta = True
             if link_stream.blocked:event('public_links_filtered',blocked_tokens=link_stream.blocked)
             result={**result,'answer':PublicLinks().clean(result['answer'])}
             runtime.context.check()
@@ -614,7 +613,8 @@ class SupportWorkflow:
                     event('customer_answer_rejected', reason='internal_or_invalid_public_example')
                     return {'reason': 'insufficient_evidence'}
                 result['answer'] = with_invoice_precondition(resolved, result['answer'], evidence)
-                business_stream.finish(result['answer'])
+                if not sent_delta and result['answer'].strip():
+                    runtime.context.delta(result['answer'])
             selected=[r for r in state['evidence'] if r['id'] in result['citation_ids']]
             if not conversation:
                 from .grounding import unsupported_literals,citation_ids

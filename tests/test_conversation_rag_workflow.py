@@ -215,7 +215,7 @@ def test_business_fact_checks_accept_equivalent_amount_and_count_and_reject_extr
 
 
 @pytest.mark.parametrize('valid_revision', [True, False])
-def test_unsupported_payment_details_never_reach_stream_and_supported_steps_survive(service, valid_revision):
+def test_unsupported_payment_details_are_corrected_in_final_answer(service, valid_revision):
     sid = service.create(ACTOR, {})['session_id']
     service.model.complete.return_value = plan('knowledge')
     source = next(row for row in service.knowledge.rows.values() if row['title'].endswith('客户充值流程'))
@@ -236,10 +236,11 @@ def test_unsupported_payment_details_never_reach_stream_and_supported_steps_surv
     service.model.answer.side_effect = answer
     with patch('app.chains.retrieve', return_value={'evidence':[row], 'retrieval':{'matched':True,'hits':[]}}):
         result = service.chat(ACTOR, sid, {'message':'充值支持什么方式？','request_id':'guard-payment-details'}, observer=stream.append)
-    assert not any('中信银行' in event.get('text','') for event in stream)
+    assert any('中信银行' in event.get('text','') for event in stream)
+    assert '中信银行' not in result['answer']
     if valid_revision:
         assert result['answer']==corrected and result['citations']
-        assert any(event.get('text')==corrected for event in stream)
+        assert not any(event.get('text')==corrected for event in stream)
     else:
         assert result['reason']=='insufficient_evidence' and result['suggestions']
 
@@ -1159,9 +1160,9 @@ def test_business_prose_reaches_observer_before_model_finishes(service):
     def answer(question, history, evidence, context):
         emit = context['_on_delta']
         emit('进入')
-        assert not any(event['type'] == 'delta' for event in events)
+        assert [event['text'] for event in events if event['type'] == 'delta'] == ['进入']
         emit('费用中心。')
-        assert [event['text'] for event in events if event['type'] == 'delta'] == [first]
+        assert [event['text'] for event in events if event['type'] == 'delta'] == ['进入', '费用中心。']
         emit(second)
         return {'answerable': True, 'answer': first + second, 'citation_ids': [row['id']], 'image_ids': []}
 
@@ -1170,21 +1171,4 @@ def test_business_prose_reaches_observer_before_model_finishes(service):
         result = service.chat(ACTOR, sid, {'message': '怎么充值？', 'request_id': 'progressive-reply'},
                               observer=events.append)
     assert result['answer'] == first + second
-    assert [event['text'] for event in events if event['type'] == 'delta'] == [first, second]
-
-
-def test_progressive_reply_holds_invalid_later_sentence():
-    from app.grounding import VerifiedAnswerStream
-    from app.public_links import PublicLinks
-
-    first = '进入费用中心。'
-    corrected = '选择对公汇款。'
-    evidence = [{'content': first + corrected}]
-    output = []
-    stream = VerifiedAnswerStream(PublicLinks(), '怎么充值？', evidence, None, output.append)
-    stream.feed(first)
-    stream.feed('最低充值 500')
-    stream.feed(' 元。')
-    assert output == [first]
-    stream.finish(first + corrected)
-    assert output == [first, corrected]
+    assert [event['text'] for event in events if event['type'] == 'delta'] == ['进入', '费用中心。', second]
