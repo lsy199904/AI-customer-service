@@ -141,6 +141,8 @@ class SupportWorkflow:
         billing_query = explicit_billing_query(question) if semantic else None
         from .customer_evidence import public_401, requested_example
         api_request = public_401(question) or requested_example(question)
+        cold_quota = not history and bool(re.fullmatch(
+            r'(?:请问[，, ]*)?额度(?:怎么|如何|怎样)(?:提高|提升|增加)[？?。]*', question.strip()))
         if state.get('client_action') == 'handoff':
             intent = 'handoff'
         elif explicit_guide_control or guide_start:
@@ -153,7 +155,7 @@ class SupportWorkflow:
         elif billing_query and re.search(r'按账单(?:预开|开)票[呢？?。]*$', question):
             intent = 'knowledge'
             interpretation = {'intent': intent, 'question': billing_query, 'kind': 'independent'}
-        elif api_request:
+        elif cold_quota or api_request:
             intent = 'knowledge'
             interpretation = {'intent': intent, 'question': question, 'kind': 'independent'}
         elif semantic:
@@ -217,6 +219,9 @@ class SupportWorkflow:
         if complaint:
             values.update(answer='您可以通过下方人工渠道反馈，并说明遇到的问题和相关时间。当前我无法直接登记投诉或确认处理进度。',reason='complaint_handoff')
         values.update(assistance={},guidance=None,guide_context=None,explicit_guide_control=explicit_guide_control)
+        if cold_quota and intent == 'knowledge':
+            values['assistance'] = {'kind': 'clarify', 'answer': '您想提高模型调用限额，还是了解提前开票的金额上限？',
+                                    'choices': ['如何提高模型调用限额？', '提前开票的金额上限是多少？']}
         if intent == 'unclear_input':
             values['assistance']={'kind':'clarify','answer':UNCLEAR_INPUT,'choices':[],'reason':'unclear_input'}
         from .assistance import payment_needs_clarification,unqualified_payment_failure

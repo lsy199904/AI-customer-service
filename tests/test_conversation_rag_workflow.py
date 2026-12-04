@@ -1111,3 +1111,37 @@ def test_advance_invoice_repeat_uses_explicit_limit_after_wrong_hits(service):
     assert reply['status'] == 'answered'
     assert '一次' in reply['answer'] and '合同' not in reply['answer']
     assert not reply['actions']
+
+
+def test_invoice_quota_chain_never_clarifies_with_last_verified_subject(service):
+    sid = service.create(ACTOR, {})['session_id']
+    rule = next(row for row in service.knowledge.rows.values() if '申请预开发票' in row['title'])
+    safe = {'evidence': [rule], 'retrieval': {'matched': True}}
+    rejected = {'evidence': [{'id': 'contract', 'title': '合同重新签署', 'content': '重新签署。'}],
+                'retrieval': {'matched': True}}
+    service.model.complete.return_value = plan('knowledge')
+    service.model.answer.return_value = {
+        'answerable': True, 'answer': '仅可预开一次。', 'citation_ids': [rule['id']], 'image_ids': [],
+    }
+    with patch('app.chains.retrieve', return_value=safe):
+        assert chat(service, sid, '提前开票最高多少？', 'quota-start')['status'] == 'answered'
+    service.model.complete.return_value = plan('knowledge', 'clarify', clarification='请补充具体对象')
+    for index, question in enumerate(('那，这个额度可以多次申请吗？', '超了一次还能再开吗？')):
+        with patch('app.chains.retrieve', return_value=rejected) as search:
+            reply = chat(service, sid, question, f'quota-followup-{index}')
+        assert search.call_count == 2
+        assert all('提前开票' in call.args[1] for call in search.call_args_list)
+        assert reply['status'] == 'answered'
+        assert '一次' in reply['answer'] and '合同' not in reply['answer']
+        assert not reply['actions']
+
+
+def test_quota_without_context_offers_two_specific_choices(service):
+    sid = service.create(ACTOR, {})['session_id']
+    with patch('app.chains.retrieve') as search:
+        reply = chat(service, sid, '额度怎么提升？', 'ambiguous-quota')
+    search.assert_not_called()
+    assert reply['intent'] == 'clarification'
+    assert [action['message'] for action in reply['actions']] == [
+        '如何提高模型调用限额？', '提前开票的金额上限是多少？',
+    ]

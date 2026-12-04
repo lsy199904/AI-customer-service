@@ -89,9 +89,18 @@ _PREVIOUS_ENTITIES = (
 )
 
 
-def recent_assistant_anchor(question, recent):
+def quota_followup(question):
+    text = re.sub(r'[\s，,。？?！!]+', '', question)
+    return bool(re.fullmatch(
+        r'(?:那(?:么)?)?(?:(?:这|那)?个?额度(?:还)?(?:能|可以|可否|能否)?'
+        r'(?:多次|再次|重复)申请(?:吗|呢)?|(?:已经)?超(?:过)?了?(?:一|1)次(?:的话)?(?:还)?能再(?:开票|开|申请)(?:吗|呢)?)',
+        text,
+    ))
+
+
+def recent_assistant_anchor(question, recent, previous_query=''):
     """For fixed elliptical forms, accept only one named entity from the latest reply."""
-    if not _SHORT_CONTINUATION.fullmatch(question.strip()) or not recent:
+    if not recent or not (_SHORT_CONTINUATION.fullmatch(question.strip()) or quota_followup(question)):
         return None
     last = recent[-1]
     if last['role'] != 'assistant' or last.get('status') not in (None, 'answered') or last.get('intent') in ('clarification', 'history'):
@@ -103,6 +112,14 @@ def recent_assistant_anchor(question, recent):
                          if (match := re.search(pattern, previous[0]['content'], re.I))]
         if len(user_entities) == 1:
             return user_entities[0]
+    if previous_query and quota_followup(question):
+        bound = [(entity, pattern) for entity, pattern in _PREVIOUS_ENTITIES
+                 if re.search(pattern, previous_query, re.I)]
+        if len(bound) == 1 and bound[0][0] in ('提前开票', '模型调用限额'):
+            entity, pattern = bound[0]
+            quote = last['content'].strip()[:60]
+            if quote:
+                return entity, pattern, quote, last['index']
     matches = []
     for entity, pattern in _PREVIOUS_ENTITIES:
         for message in reversed(previous):
@@ -227,7 +244,7 @@ ROUTING_PROMPT = '''【角色与任务】你是 SmartTITU 智能客服的意图�
 【上下文与改写】普通业务问答只用 recent_messages 中最近不超过六轮的最后相关业务主题补全指代。current_business_context 只有能在这段近期原文中找到对应主题时才可用于消歧。更早的情景记录只用于背景，不能补全普通业务问题或当作本轮事实。用户明确要求回顾历史时，可通过历史回顾分支查找。历史很长或有多个旧话题本身不构成澄清理由。kind 选择 independent、followup、mixed、clarify 或 lookup。完整问题保留原话。追问根据最近相关消息补全所指，优先使用用户最新说明，保留已完成阶段、金额、时间、报错、主体和限制。前一轮的意图不会延续到明确的新主题。历史只帮助理解，历史助手答复中的业务结论与数值不作为事实。
 只有本轮确实有承接前文的内容，或用户回答上一轮澄清，才能用 followup；此时在 context_reference 摘录相关历史消息中能确认所指的原话。仅有残缺输入或语法片段时，不得靠历史替用户造问题。用户明确说明了新的主题和想问的事时，按 independent，禁止把它改写成旧主题。
 先从本轮确认业务对象和想问的事。两者都明确时用 independent，原话清楚时直接用原问；例如“提前开票最高多少？”只问开票金额上限，不能带入旧话题的调用限额或增添申请次数。
-有指代或关键对象省略时，从最新消息向前找，优先绑定最近一个能解释所指的明确业务对象，并在 context_reference 摘录含该对象的原话，在 context_index 填该消息的 index。上一轮已谈提前开票时，“那这个额度可以多次申请吗？”只补全为“提前开票可以多次申请吗？”；上一轮明确谈模型调用限额时，同一句话指调用限额。仅共享“额度”“申请”等词不能确认指代。近期历史中仍有多个合理对象时，只澄清一次，有可区分的候选时列两到三个具体选项。改写只补齐本轮缺失的信息，不从历史填入未经证实的规则或额外问题。遇到“还能再开吗”“怎么办”“那次呢”等短追问，先读最近一轮客服答复中明确提到的业务实体，再结合本轮动作改写，不能只看上一条用户消息。latest_assistant_entity 只作为指代依据，金额、日期与规则仍需重新检索。最近一轮用户和客服能唯一确定对象时，改写必须写出该实体，直接检索；动作词“重新生成”不能另选合同等对象。明确提出同域新动作或对象（如按账单开票）时保留新条件。只有多个同等可能对象才澄清。
+有指代或关键对象省略时，从最新消息向前找，优先绑定最近一个能解释所指的明确业务对象，并在 context_reference 摘录含该对象的原话，在 context_index 填该消息的 index。上一轮已谈提前开票时，“那这个额度可以多次申请吗？”只补全为“提前开票可以多次申请吗？”；上一轮明确谈模型调用限额时，同一句话指调用限额。上一轮已验证的独立检索句可延续同一对象，即使客服只回复“仅支持一次”。“额度”本身不切换域；对象唯一时必须输出含对象的独立检索句，不能要求补充对象。只保留本轮已有数字，不把历史金额或次数添加为新条件。仅共享“额度”“申请”等词不能确认指代。近期历史中仍有多个合理对象时，只澄清一次，有可区分的候选时列两到三个具体选项。改写只补齐本轮缺失的信息，不从历史填入未经证实的规则或额外问题。遇到“还能再开吗”“怎么办”“那次呢”等短追问，先读最近一轮客服答复中明确提到的业务实体，再结合本轮动作改写，不能只看上一条用户消息。latest_assistant_entity 只作为指代依据，金额、日期与规则仍需重新检索。最近一轮用户和客服能唯一确定对象时，改写必须写出该实体，直接检索；动作词“重新生成”不能另选合同等对象。明确提出同域新动作或对象（如按账单开票）时保留新条件。只有多个同等可能对象才澄清。
 独立产品问题如有明显错拼、口语或缺省表达，且主体与需求足够明确，在 normalized_query 写一个适合优先检索的独立问句。只纠正有把握的产品名或术语、补出用户已表达的需求，保留原有的产品、功能、对象、否定、金额、时间和报错等条件。不要从旧话题补入本轮未表达的需求，也不要擅改像型号、版本或错误码的标识。原话已清楚时留空。疑似本平台产品名或术语但只有名称、还看不出想问什么时，选择 knowledge + clarify，说明可能的含义，再问一个具体问题。仅在毫无可辨含义时用 unclear_input。
 已给付费类型和开票动作时直接检索；“充值后怎么开票”的动作是开票，充值只是前置条件。用户描述困难时，能从会话确定业务就给出对应检索问法。业务不明确且可能影响下一步时，只澄清一个关键点。能用通用流程回答时无需索要具体订单、账号或支付方式。choices 仅列可能解决本轮歧义的流程，最多三个。只有用户明确请求回顾以往对话时才使用 intent=history 和 lookup，history_query 填简短主题词或日期。older_messages 只用于回顾用户实际说过的话。
 pending_clarification 存在时，先判断本轮是否在回答上一轮的澄清问题。能确定用户选了哪个主题时，按 knowledge + followup 补成独立检索问句，短语或选项名也可以完成澄清。仍缺少关键条件时，只问缺失的那一项。用户明确换题时，按新问题处理。
@@ -324,10 +341,21 @@ def interpret(model, question, history, diagnostics=None, *, lookup=None, single
     payload = {'current_question': question, 'recent_messages': recent,
                'older_user_topics': episode_topics(history, recent),
                'registered_flows': {key: value['title'] for key, value in GUIDED_FLOWS.items()}}
-    assistant_anchor = recent_assistant_anchor(question, recent)
+    previous_query = ((history[-1].get('response') or {}).get('_context_query', '')
+                      if history and history[-1]['role'] == 'assistant' else '')
+    assistant_anchor = recent_assistant_anchor(question, recent, previous_query)
     if assistant_anchor:
         entity, pattern, quote, index = assistant_anchor
         payload['latest_assistant_entity'] = {'entity': entity, 'quote': quote, 'index': index}
+
+    def bound_quota_resolution():
+        return _validate_interpretation({
+            'intent': 'knowledge', 'kind': 'followup', 'question': f'{entity}：{question}',
+            'context_reference': quote, 'context_index': index,
+        }, question, history, payload)
+
+    locked_quota = bool(assistant_anchor and quota_followup(question)
+                        and entity in ('提前开票', '模型调用限额'))
     if single_turn:
         payload['history_policy'] = '只可使用提供的上一轮问答。追问必须引用原文及其 index。上一轮无法确认对象时用 clarify，不使用 lookup。'
     explicit_recall = re.match(r'^(?:回到|继续聊)(?:刚才|之前|昨天|前天)?(?:的|那个)?(.{2,100})', question)
@@ -362,6 +390,8 @@ def interpret(model, question, history, diagnostics=None, *, lookup=None, single
             if attempt:
                 options['timeout'] = timeout - (time.monotonic() - started)
                 if options['timeout'] <= 0:
+                    if locked_quota:
+                        return bound_quota_resolution()
                     raise TimeoutError('conversation interpretation deadline')
             try:
                 with purpose('query_context'):
@@ -432,6 +462,8 @@ def interpret(model, question, history, diagnostics=None, *, lookup=None, single
                             '保留本轮动作，并用该字段的 quote 和 index 标注出处。'
                         )
                         continue
+                    if not anchored and locked_quota:
+                        return bound_quota_resolution()
                     if not anchored:
                         previous_user = recent[-2]['content'] if len(recent) > 1 and recent[-2]['role'] == 'user' else ''
                         qualifier = '失效后' if entity == 'API Key' and '失效' in previous_user else ''
@@ -462,6 +494,8 @@ def interpret(model, question, history, diagnostics=None, *, lookup=None, single
                     diagnostics.append({'stage': 'history_lookup', 'messages': len(older)})
             except (ValueError, TypeError, AttributeError) as error:
                 if attempt or str(error)=='invalid history lookup':
+                    if locked_quota:
+                        return bound_quota_resolution()
                     raise
                 reason = resolution_error_code(error)
                 if reason in {'lost current numeric condition', 'invented numeric condition', 'conflicting old date'}:
@@ -473,6 +507,8 @@ def interpret(model, question, history, diagnostics=None, *, lookup=None, single
             except Exception as error:
                 category=safe_provider_error(error)['provider_category']
                 if attempt or category not in {'timeout','connection_error','provider_server_error','api_error'}:
+                    if locked_quota:
+                        return bound_quota_resolution()
                     raise
                 if diagnostics is not None:
                     diagnostics.append({'stage':'classification_retry','reason':category})
