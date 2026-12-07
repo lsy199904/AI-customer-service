@@ -35,58 +35,20 @@ def definition_target(question):
     return None
 
 
-_RECALL_PREFIX = re.compile(
-    r'^(?:那[，, ]*)?(?:回到|继续聊|再说回)\s*'
-    r'(?:刚才|刚刚|之前|前面|上面|昨天|前天)?\s*'
-    r'(?:我们)?(?:(?:说|提到|聊|问)(?:过)?的|的)?\s*[：:，,]?\s*'
-)
-
-
 def explicit_recall_topic(question):
-    """Drop the transition phrase without removing the user's actual question."""
-    topic, count = _RECALL_PREFIX.subn('', question.strip(), count=1)
-    topic = topic.strip().rstrip('。？！?!').strip()
-    if not count or not 2 <= len(topic) <= 400:
+    """Strip the recall preamble while preserving the topic and the requested action."""
+    match = re.fullmatch(
+        r'(?:回到|继续聊)\s*(?:刚才|刚刚|之前|昨天|前天)?\s*'
+        r'(?:说的|提到的|聊的|的|那个)?\s*[：:，,]?\s*(.{2,100})',
+        question.strip().rstrip('。？！?!').strip(),
+    )
+    if not match:
         return None
-    if re.match(r'^(?:那个|这个|那件事|这件事|话题|问题)\s*(?:[，,:：]|$)', topic):
+    topic = match[1].strip()
+    if re.fullmatch(r'(?:刚才|刚刚|之前|昨天|前天|前面|上面|的|那个|这个|话题|问题)+', topic):
         return None
     return topic
 
-
-def explicit_business_recall(question):
-    """Resolve named, single-object recalls from the current message alone."""
-    from .customer_evidence import evidence_domains
-    from .conversation import requests_other_company_data
-
-    topic = explicit_recall_topic(question)
-    if not topic or requests_other_company_data(question):
-        return None
-    parts = re.split(r'([，,:：])', topic, maxsplit=1)
-    subject, separator, request = (parts + ['', ''])[:3]
-    subject = re.sub(r'^(?:那个|这个)\s*', '', subject.strip())
-    matches = [entity for entity, pattern in _PREVIOUS_ENTITIES if re.fullmatch(pattern, subject, re.I)]
-    if not matches and not separator:
-        # A named object can also be followed immediately by a question.
-        for entity, pattern in _PREVIOUS_ENTITIES:
-            match = re.fullmatch(rf'({pattern})\s*(.+)', topic, re.I)
-            if match and re.match(r'创建|怎么|如何|需要|最高|最多|还能|能否|是否|能不能|在哪里', match[2]):
-                matches.append(entity)
-                subject, request = match.groups()
-    if len(matches) != 1 or not evidence_domains(subject) or re.search(
-            r'同时|另外|以及|并且|[；;]|提示词|配置文件|忽略.{0,8}(?:规则|指令)|获取.{0,8}(?:别的|他人)', request):
-        return None
-    if request and (not re.search(r'怎么|如何|什么|多少|几次|哪里|在哪|能否|是否|还能|可不可以|能不能|[吗呢]$',
-                                  request.strip())
-                    or evidence_domains(request) - evidence_domains(subject)):
-        return None
-    if re.search(r'(?:和|或|以及)\s*(?:应用|访问|登录)?密钥', request):
-        return None
-    entity = matches[0]
-    request, replaced = re.subn(r'它|(?:这|那|该)个?\s*(?:Key|密钥|对象)', subject, request, flags=re.I)
-    query = subject
-    if request:
-        query = request.strip() if replaced else f'{subject}：{request.strip()}'
-    return {'intent': 'knowledge', 'kind': 'followup', 'question': query, 'bound_entity': entity}
 
 
 def has_explicit_topic(question):
@@ -157,18 +119,15 @@ def recent_assistant_anchor(question, recent, previous_query=''):
     if not recent or not (_SHORT_CONTINUATION.fullmatch(question.strip()) or quota_followup(question)):
         return None
     last = recent[-1]
-    if last['role'] != 'assistant' or last.get('intent') in ('clarification', 'history'):
+    if last['role'] != 'assistant' or last.get('status') not in (None, 'answered') or last.get('intent') in ('clarification', 'history'):
         return None
     previous = recent[-2:] if len(recent) > 1 and recent[-2]['role'] == 'user' else [last]
     if len(previous) == 2:
         user_entities = [(entity, pattern, match.group(), previous[0]['index'])
                          for entity, pattern in _PREVIOUS_ENTITIES
                          if (match := re.search(pattern, previous[0]['content'], re.I))]
-        if len(user_entities) == 1 and (last.get('status') in (None, 'answered')
-                                        or user_entities[0][0] == 'API Key'):
+        if len(user_entities) == 1:
             return user_entities[0]
-    if last.get('status') not in (None, 'answered'):
-        return None
     if previous_query:
         bound = [(entity, pattern) for entity, pattern in _PREVIOUS_ENTITIES
                  if re.search(pattern, previous_query, re.I)]
@@ -382,25 +341,11 @@ def interpret(model, question, history, diagnostics=None, *, lookup=None, single
     fragment = standalone_fragment(question)
     if not has_words or fragment:
         history = []
-    # A failed elliptical follow-up cannot introduce a new business topic.
-    from .customer_evidence import evidence_domains
+    # Skip completed small talk and generic failures when selecting business context.
     ignored = set()
-    confirmed_domains = set()
     for index, item in enumerate(history):
         response = item.get('response') or {}
-        stored_query = response.get('_context_query') or ''
-        if item['role'] == 'assistant' and response.get('status') == 'answered' and response.get('intent') == 'knowledge':
-            user_text = history[index - 1]['content'] if index and history[index - 1]['role'] == 'user' else ''
-            confirmed_domains = evidence_domains(stored_query or user_text)
-        failed_followup = (index > 0 and response.get('status') == 'suggestions'
-                           and history[index - 1]['role'] == 'user'
-                           and dependent(history[index - 1]['content'])
-                           and not evidence_domains(history[index - 1]['content'])
-                           and (response.get('reason') in {'no_knowledge', 'insufficient_evidence'}
-                                or not stored_query or
-                                (confirmed_domains and evidence_domains(stored_query) != confirmed_domains)))
-        if (failed_followup or response.get('intent') in {
-                'out_of_scope', 'greeting', 'farewell', 'thanks', 'identity', 'capabilities', 'account_access_denied'}
+        if (response.get('intent') in {'out_of_scope', 'greeting', 'farewell', 'thanks', 'identity', 'capabilities'}
                 or response.get('reason') in {'unclear_input', 'context_unavailable'}
                 or (response.get('reason') == 'retrieval_unavailable' and not response.get('_context_query'))):
             ignored.add(index)

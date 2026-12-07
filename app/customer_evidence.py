@@ -189,10 +189,11 @@ def verified_frontend_key_reference(question, resolved, rows):
         return None
     return min(
         (row for row in rows if customer_evidence(row)
-         and re.search(r'获取\s*API\s*Key.*服务端保管|认证方式.*仅在服务端使用', row['title'], re.I)
-         and re.search(r'API\s*Key[^。\n]{0,55}(?:严禁暴露在前端|不要公开密钥.{0,18}前端)', row['content'], re.I)),
-        key=lambda row: ('服务端保管' not in row['title'], row['id']), default=None,
+         and re.search(r'获取\s*API\s*Key.*服务端保管', row['title'], re.I)
+         and re.search(r'严禁暴露在前端|不要公开密钥.{0,18}前端', row['content'])),
+        key=lambda row: row['id'], default=None,
     )
+
 
 
 def verified_followup_reference(domain, query, question, rows):

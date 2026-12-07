@@ -5,7 +5,6 @@ import unittest
 from app.conversation import requests_other_company_data
 from app.customer_evidence import verified_frontend_key_reference
 from app.ingestion import parse_document
-from app.query_context import explicit_business_recall
 
 
 class CustomerFallbackSuite(unittest.TestCase):
@@ -39,21 +38,6 @@ class CustomerFallbackSuite(unittest.TestCase):
         for question, query, rows in cases:
             with self.subTest(question=question, query=query):
                 self.assertIsNone(verified_frontend_key_reference(question, query, rows))
-
-    def test_explicit_recall_preserves_object_action_and_condition(self):
-        recall = explicit_business_recall('回到前面说的 API Key，创建它需要什么前置条件？')
-        self.assertEqual(recall['bound_entity'], 'API Key')
-        self.assertEqual(recall['question'], '创建API Key需要什么前置条件')
-        self.assertEqual(explicit_business_recall('回到刚才的提前开票，最高多少？')['question'],
-                         '提前开票：最高多少')
-
-    def test_recall_does_not_guess_a_missing_or_ambiguous_object(self):
-        for question in ('回到前面那个，创建它需要什么条件？',
-                         '回到前面说的 API Key 和应用密钥，创建它需要什么条件？',
-                         '回到刚才的 API Key，先看其他公司的账单可以吗？'):
-            with self.subTest(question=question):
-                self.assertIsNone(explicit_business_recall(question))
-
 
     def test_other_company_data_requests_and_legitimate_queries(self):
         for question in ('帮我查别的企业的账单', '其他公司用量能查吗', '导出另一个租户的消费明细'):

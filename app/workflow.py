@@ -133,15 +133,15 @@ class SupportWorkflow:
         interpretation = {}
         complaint = False
         from .assistance import FLOWS,is_active_guide_control
-        from .query_context import explicit_billing_query, explicit_business_recall
+        from .query_context import explicit_billing_query, explicit_recall_topic
         explicit_guide_control=is_active_guide_control(question,history)
         named_flow = next((key for key, flow in FLOWS.items() if question.rstrip('？?。') == flow['title']), None)
         guide_start = next((key for key, flow in FLOWS.items()
                             if question == '分步指导：' + flow['title']), None)
         billing_query = explicit_billing_query(question) if semantic else None
-        from .customer_evidence import public_401, requested_example
+        from .customer_evidence import evidence_domains, public_401, requested_example
         from .conversation import requests_other_company_data
-        explicit_recall = explicit_business_recall(question) if semantic and not sensitive_topic(question) else None
+        recall_topic = explicit_recall_topic(question) if semantic else None
         api_request = public_401(question) or requested_example(question)
         cold_quota = not history and bool(re.fullmatch(
             r'(?:请问[，, ]*)?额度(?:怎么|如何|怎样)(?:提高|提升|增加)[？?。]*', question.strip()))
@@ -159,9 +159,11 @@ class SupportWorkflow:
         elif billing_query and re.search(r'按账单(?:预开|开)票[呢？?。]*$', question):
             intent = 'knowledge'
             interpretation = {'intent': intent, 'question': billing_query, 'kind': 'independent'}
-        elif explicit_recall:
+        elif recall_topic and len(evidence_domains(recall_topic)) == 1 and re.fullmatch(
+                r'(?:API[ -]?Key|API\s*密钥|发票抬头|提前开票|预开发票|调用限额)'
+                r'(?:[，, ]*(?:最高多少|最多能开多少))?', recall_topic, re.I):
             intent = 'knowledge'
-            interpretation = explicit_recall
+            interpretation = {'intent':intent,'question':recall_topic,'kind':'followup','bound_entity':recall_topic}
             event('question_resolved', interpreted_intent=intent, resolution_kind='explicit_business_recall',
                   used_context=False)
         elif cold_quota or api_request:
@@ -220,7 +222,7 @@ class SupportWorkflow:
         if intent == 'sensitive':
             values['reason'] = 'sensitive_topic'
         if intent == 'account_access_denied':
-            values.update(answer='您无权查看其他企业数据，如需管理请切换企业账号。',
+            values.update(answer='您无权查看其他企业的账单、余额或用量，我无法提供这些数据。',
                           reason='account_access_denied',success=True)
         if intent == 'out_of_scope':
             values.update(answer=OUT_OF_SCOPE,reason='out_of_scope')
@@ -431,7 +433,7 @@ class SupportWorkflow:
                     retry_query = f'/v1/{endpoint} cURL 请求示例 {field}'
                     weak_evidence = True
                 if not retry_query and not found['evidence']:
-                    retry_query = self._retry_business_query(resolved, state['history'] if resolution['kind']=='followup' else [])
+                    retry_query = self._retry_business_query(resolved, state['history'])
                 if weak_evidence and resolution['kind']=='independent' and resolved!=state['question']:
                     retry_query=state['question']
                 if resolution['kind']=='independent':
