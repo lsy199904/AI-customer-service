@@ -131,6 +131,23 @@ def recent_assistant_anchor(question, recent, previous_query=''):
     return None
 
 
+def recover_recent_followup(question, history):
+    """Recover a uniquely grounded short follow-up after interpretation fails."""
+    recent = []
+    for index, item in enumerate(history[-2:]):
+        response = item.get('response') or {}
+        recent.append({'role': item['role'], 'content': item['content'], 'index': index,
+                       'intent': response.get('intent'), 'status': response.get('status')})
+    previous_query = ((history[-1].get('response') or {}).get('_context_query', '')
+                      if history and history[-1]['role'] == 'assistant' else '')
+    anchor = recent_assistant_anchor(question, recent, previous_query)
+    if anchor is None:
+        return None
+    entity, _, _, _ = anchor
+    return {'intent': 'knowledge', 'kind': 'followup', 'bound_entity': entity,
+            'question': f'{entity}：{question}'}
+
+
 def local_query(question,history):
     if not dependent(question):return question
     previous=next((h['content'] for h in reversed(history) if h['role']=='user' and not dependent(h['content'])), '')

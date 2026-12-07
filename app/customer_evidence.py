@@ -4,19 +4,29 @@ import re
 
 
 _INTERNAL = re.compile(
-    r'aihub[ -]?cli|本地代理|\bark_api_key\b|本地\s*(?:api[_ ]?key|鉴权)|配置文件.{0,12}api_key',
+    r'aihub[ -]?cli|本地代理|\bark_api_key\b|本地\s*(?:api[_ ]?key|鉴权)|配置文件.{0,12}api_key'
+    r'|kustomization\.ya?ml|\bsecretGenerator\b|\bkubectl\s+(?:apply|create\s+secret)\b',
     re.I,
 )
+_INTERNAL_SOURCE = re.compile(r'仅限内部|机密文件|内部(?:版|资料|配置|文档)|运营门户操作指引', re.I)
 _VENDOR_IDENTITY = re.compile(r'(?:基于|底层(?:使用|是)|由)\s*(?:豆包|doubao|deepseek|通义|文心|gpt|claude)', re.I)
 _CURL = re.compile(r'\bcurl\b', re.I)
 _CHAT = 'chat/completions'
 _RESPONSES = 'responses'
 
 
+def internal_source(name):
+    return bool(_INTERNAL_SOURCE.search(name or ''))
+
+
 def customer_evidence(row):
+    source = '\n'.join(row.get(field) or '' for field in ('title', 'source_file', 'source_name'))
+    body = row.get('content') or ''
     return (row.get('audience') == 'customer'
-            and not _INTERNAL.search(row.get('title', '') + '\n' + row.get('content', ''))
-            and not _VENDOR_IDENTITY.search(row.get('content', '')))
+            and not internal_source(source)
+            and not re.search(r'仅限内部使用|机密文件', body)
+            and not _INTERNAL.search(source + '\n' + body)
+            and not _VENDOR_IDENTITY.search(body))
 
 
 def public_401(question):

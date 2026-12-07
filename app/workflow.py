@@ -23,7 +23,7 @@ from .tools import ToolContext
 
 FALLBACK=NO_ANSWER
 OUT_OF_SCOPE='这个问题超出了 SmartTITU 客服的服务范围。您可以问我产品使用、模型接入、充值或账单等问题。'
-CONTEXT_UNAVAILABLE='暂时无法理解这条问题，请稍后重试。您可以继续使用当前会话。'
+CONTEXT_UNAVAILABLE='我没能接上刚才的话题。您可以补一下指的是哪项业务，或者把问题完整说一遍。'
 UNCLEAR_INPUT='请问您想了解 SmartTITU 的哪项功能，或遇到了什么问题？'
 
 HTTP_STATUS = re.compile(r'(?<!\d)[45]\d{2}(?!\d)')
@@ -183,7 +183,7 @@ class SupportWorkflow:
                 raise
             except Exception as error:
                 event('question_resolution_unavailable', level='WARNING', **error_fields(error))
-                from .query_context import dependent, standalone_fragment
+                from .query_context import dependent, standalone_fragment, recover_recent_followup
                 unclear = standalone_fragment(question) or not any(character.isalnum() for character in question)
                 intent = 'unclear_input' if unclear else 'knowledge'
                 interpretation = {'question':question,'kind':'unavailable'}
@@ -192,11 +192,15 @@ class SupportWorkflow:
                 if billing_query:
                     intent = 'knowledge'
                     interpretation = {'intent':intent,'question':billing_query,'kind':'independent'}
-                elif self.service.config.context_rounds > 1 and dependent(question):
+                elif not unclear and (recovered := recover_recent_followup(question, history)):
+                    intent = 'knowledge'
+                    interpretation = recovered
+                    event('question_resolution_recovered', resolution_kind='followup')
+                elif not unclear and dependent(question):
                     intent = 'knowledge'
                     interpretation = {'intent':intent,'question':question,'kind':'clarify','choices':[],
                                       'reason':'context_unavailable',
-                                      'clarification':'您是想继续问前面的哪项业务？请补充具体对象或遇到的情况，我再帮您查。'}
+                                      'clarification':CONTEXT_UNAVAILABLE}
         elif not any(character.isalnum() for character in question):
             intent = 'unclear_input'
         else:
@@ -303,7 +307,7 @@ class SupportWorkflow:
 
     def retrieve(self,state:State,runtime:Runtime[Context]):
         runtime.context.emit('retrieving');started=time.monotonic()
-        from .customer_evidence import public_401, requested_example, example_answer
+        from .customer_evidence import customer_evidence, public_401, requested_example, example_answer
         question = state['question']
         if not self.service.reserve_rag_quota():
             return {'success':False,'reason':'global_daily_limit','retrieval_failed':True,
@@ -355,7 +359,8 @@ class SupportWorkflow:
                         check()
                         runtime.context.check()
                         try:
-                            rows = retrieve(self.service.knowledge,query)['evidence']
+                            rows = [row for row in retrieve(self.service.knowledge,query)['evidence']
+                                    if customer_evidence(row)]
                         except (RequestCancelled,RetrievalTimeout):
                             raise
                         except Exception as error:
@@ -429,16 +434,18 @@ class SupportWorkflow:
                     check()
                     retry=guard_followup_evidence(retrieve(self.service.knowledge,retry_query), domain,
                                                   postpaid_invoice=postpaid_invoice)
-                    if domain and not retry['evidence']:
-                        source = verified_followup_reference(
-                            domain, query, question, self.service.knowledge.rows.values())
-                        if source:
-                            retry = guard_followup_evidence({
-                                'evidence': [source], 'retrieval': {'matched': True,
-                                'method': 'verified_followup_reference', 'query': retry_query},
-                            }, domain, postpaid_invoice=postpaid_invoice)
-                    if retry['evidence'] and (not weak_evidence or not partial_only(retry)):
+                    if retry['evidence'] and not partial_only(retry):
                         found,resolved=retry,retry_query
+                if domain and (not found['evidence'] or partial_only(found)):
+                    source = verified_followup_reference(
+                        domain, query, question, self.service.knowledge.rows.values())
+                    if source:
+                        verified = guard_followup_evidence({
+                            'evidence': [source], 'retrieval': {'matched': True,
+                            'method': 'verified_followup_reference', 'query': resolved},
+                        }, domain, postpaid_invoice=postpaid_invoice)
+                        if verified['evidence']:
+                            found = verified
                 if not found['evidence'] and not assistance.get('query'):
                     if flow_id and (direct := self._flow_evidence(flow_id, resolved)):
                         direct = guard_followup_evidence(direct, domain, postpaid_invoice=postpaid_invoice)
@@ -456,7 +463,13 @@ class SupportWorkflow:
                 found['evidence'] = [sample[1]] if sample else []
                 found['retrieval']['matched'] = bool(sample)
             report=found['retrieval']
-            evidence=found['evidence'];candidates=self.service.media.candidates(report.get('query',state['question']),evidence)
+            evidence = [row for row in found['evidence'] if customer_evidence(row)]
+            if len(evidence) != len(found['evidence']):
+                allowed = {row['id'] for row in evidence}
+                report = {**report, 'matched': bool(evidence),
+                          'hits': [hit for hit in report.get('hits', ()) if hit[1]['id'] in allowed]}
+                event('customer_evidence_filtered', removed_count=len(found['evidence']) - len(evidence))
+            candidates=self.service.media.candidates(report.get('query',state['question']),evidence)
             hits=report.get('hits',[])
             event('retrieval_candidates',selection_policy=report.get('selection_policy'),
                 similarity_knowledge_id=report.get('similarity_knowledge_id'),
@@ -585,6 +598,7 @@ class SupportWorkflow:
                 if older:
                     observed={(item.get('created_at'),item['role']) for item in older}
                     history=older+[item for item in history[-6:] if (item.get('created_at'),item['role']) not in observed]
+                history = [item for item in history if not unsafe_public_answer(item['content'])]
             question=state.get('assistance',{}).get('resolved_question') or state['question']
             result=s.model.answer(question,history,evidence,context)
             if runtime.context.observer and (tail := link_stream.finish()):
