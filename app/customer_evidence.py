@@ -179,6 +179,23 @@ def advance_invoice_limit_evidence(query, rows):
                  and re.search(r'只支持预开一次|仅支持预开一次|仅可预开一次', row['content'])), None)
 
 
+def verified_frontend_key_reference(question, resolved, rows):
+    """Require the specific customer security guidance, even if retrieval misses it."""
+    if not re.fullmatch(
+        r'(?:那[，, ]*)?(?:(?:这个|那个)\s*)?(?:API\s*)?(?:Key|密钥)\s*'
+        r'(?:能|可以|能否|可否)放(?:在|到)?(?:前端|浏览器)(?:代码)?(?:吗|么|呢)?[？?。]*',
+        question.strip(), re.I,
+    ) or evidence_domains(resolved) != {'api_key'}:
+        return None
+    return min(
+        (row for row in rows if customer_evidence(row)
+         and re.search(r'获取\s*API\s*Key.*服务端保管', row['title'], re.I)
+         and re.search(r'严禁暴露在前端|不要公开密钥.{0,18}前端', row['content'])),
+        key=lambda row: row['id'], default=None,
+    )
+
+
+
 def verified_followup_reference(domain, query, question, rows):
     """Use only the exact published topic after the ordinary retry misses."""
     if domain == 'invoice':

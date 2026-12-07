@@ -222,7 +222,7 @@ class SupportWorkflow:
         if intent == 'sensitive':
             values['reason'] = 'sensitive_topic'
         if intent == 'account_access_denied':
-            values.update(answer='我无法查询或提供其他企业的账单、余额或用量。您可以在 SmartTITU 企业服务门户查看本人有权访问的账户数据。',
+            values.update(answer='您无权查看其他企业的账单、余额或用量，我无法提供这些数据。',
                           reason='account_access_denied',success=True)
         if intent == 'out_of_scope':
             values.update(answer=OUT_OF_SCOPE,reason='out_of_scope')
@@ -317,7 +317,8 @@ class SupportWorkflow:
 
     def retrieve(self,state:State,runtime:Runtime[Context]):
         runtime.context.emit('retrieving');started=time.monotonic()
-        from .customer_evidence import public_401, requested_example, example_answer
+        from .customer_evidence import (public_401, requested_example, example_answer,
+                                        verified_frontend_key_reference)
         question = state['question']
         if not self.service.reserve_rag_quota():
             return {'success':False,'reason':'global_daily_limit','retrieval_failed':True,
@@ -362,6 +363,11 @@ class SupportWorkflow:
                     if sample:
                         return {'evidence': [sample[1]], 'retrieval': {'matched': True,
                                 'method': 'verified_api_example', 'query': f'/v1/{endpoint} cURL 请求示例'}}
+                if (state['intent'] == 'knowledge' and not assistance.get('query')
+                        and (source := verified_frontend_key_reference(
+                            question, resolution['question'], self.service.knowledge.rows.values()))):
+                    return {'evidence': [source], 'retrieval': {'matched': True,
+                            'method': 'verified_frontend_key_reference', 'query': resolution['question']}}
                 if resolution.get('subqueries') and not assistance.get('query'):
                     from .deadlines import RetrievalTimeout
                     evidence, indexes, parts, failures = [], {}, [], []
@@ -536,6 +542,10 @@ class SupportWorkflow:
         qr=reserved_qr(state.get('resolved_question') or state['question'],state['candidates'])
         from .customer_evidence import (public_401, requested_example, example_answer,
                                         with_invoice_precondition, unsafe_public_answer)
+        if state['retrieval'].get('method') == 'verified_frontend_key_reference':
+            return {'answer': '不能。API Key 只能在服务端保管和使用，不能放在前端或浏览器代码中。'
+                    '前端需要调用时，请让自己的后端发起请求。',
+                    'success': True, 'reason': 'knowledge', 'selected': state['evidence'], 'candidates': []}
         if intent == 'knowledge' and public_401(state['question']):
             source = next((row for row in state['evidence'] if 'authentication_error' in row['title']), None)
             return {'answer': 'HTTP 401 表示认证失败。请核对以下几项：\n'
@@ -693,8 +703,7 @@ class SupportWorkflow:
         if not state['success'] and state['intent']!='handoff':
             values.update(images=[],selected=[],suggestions=recommended_questions(s.knowledge,state['question'],
                 state['evidence'],sensitive=state['intent'] in ('sensitive','out_of_scope') or state['retrieval_failed'],
-                related_titles=state['retrieval'].get('_suggestion_titles',[])),
-                actions=[{'type':'handoff','label':'以上都不是，转人工','message':'转人工客服'}])
+                related_titles=state['retrieval'].get('_suggestion_titles',[])))
             if state['reason'] in ('no_knowledge','insufficient_evidence','sensitive_topic'):values['answer']=NO_ANSWER
             if s.config.mode == 'llm' and state['intent'] == 'knowledge' and not state['retrieval_failed']:
                 values['suggestions'] = recommended_questions(
@@ -707,8 +716,6 @@ class SupportWorkflow:
                     if len(domains) == 1:
                         values['suggestions'] = [title for title in values['suggestions']
                                                  if domains & business_domains(title)]
-                        if len(values['suggestions']) < 2:
-                            values['suggestions'] = []
                 from .customer_evidence import requested_example
                 if requested_example(state['question']):
                     values['suggestions'] = [title for title in values['suggestions']
@@ -717,6 +724,8 @@ class SupportWorkflow:
                     values['answer'] = '请选择您要查看的 API 请求示例。' if requested_example(state['question']) else '您是想问下面哪一项？'
                 else:
                     values['answer'] = '我暂时没有找到对应资料，您可以联系人工客服核实。'
+            label = '以上都不是，转人工' if values['suggestions'] else '联系人工'
+            values['actions'] = [{'type':'handoff','label':label,'message':'转人工客服'}]
         if values['suggestions'] and state['intent'] not in ('sensitive','out_of_scope') and not state['retrieval_failed']:
             from .conversation import suggestion_sources
             try:values['suggestion_sources']=suggestion_sources(s.knowledge,values['suggestions'])
