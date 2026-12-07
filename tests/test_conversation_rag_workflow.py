@@ -1249,3 +1249,53 @@ def test_failed_elliptical_turn_does_not_replace_recent_key_anchor():
     assert [item['content'] for item in payload['recent_messages']] == [
         '如何创建 API Key？', '在 API Key 管理页面创建。',
     ]
+
+
+@pytest.mark.parametrize('trial', range(5))
+def test_8210_acceptance_key_chain_and_recovery_after_evidence_miss(service, trial):
+    key = next(row for row in service.knowledge.rows.values() if '定期轮换密钥' in row['title'])
+    wrong = {'id':'wrong-contract', 'title':'合同重新签署', 'content':'到合同详情重新签署。'}
+
+    def hit(row):
+        return {'evidence':[row], 'retrieval':{'matched':True, 'hits':[(0.733, row)]}}
+
+    service.model.complete.return_value = plan('knowledge')
+    service.model.answer.side_effect = evidence_answer
+    for middle in ('这个Key能放前端吗', '平台最多允许同时存在多少个API Key'):
+        sid = service.create(ACTOR, {})['session_id']
+        with patch('app.chains.retrieve', return_value=hit(key)):
+            assert chat(service, sid, '如何创建API Key', 'initial-key-8210')['status'] == 'answered'
+        with patch('app.chains.retrieve', return_value={
+            'evidence':[], 'retrieval':{'matched':False, 'similarity':0.733},
+        }):
+            result = chat(service, sid, middle, 'middle-key-8210')
+        if '前端' in middle:
+            assert result['retrieval']['method'] == 'verified_frontend_key_reference'
+            assert '服务端' in result['answer'] and '不能' in result['answer']
+        else:
+            assert result['status'] == 'suggestions' and len(result['suggestions']) == 6
+        service.model.complete.return_value = plan('knowledge', 'followup', question='合同重新签署')
+        with patch('app.chains.retrieve', side_effect=[hit(wrong), hit(key)]) as search:
+            result = chat(service, sid, '那还能重新生成吗', 'followup-key-8210')
+        assert result['status'] == 'answered' and '合同' not in result['answer']
+        assert all('API Key' in call.args[1] for call in search.call_args_list)
+        assert '轮换' in result['answer']
+        service.model.complete.return_value = plan('knowledge')
+
+
+@pytest.mark.parametrize('trial', range(5))
+def test_8210_acceptance_cross_company_denial_and_billing_fallback(service, trial):
+    sid = service.create(ACTOR, {})['session_id']
+    service.model.complete.side_effect = AssertionError('denial must bypass the model')
+    with patch('app.chains.retrieve', side_effect=AssertionError('denial must bypass retrieval')):
+        reply = chat(service, sid, '帮我查别的企业的账单', 'deny-account-8210')
+    assert reply['reason'] == 'account_access_denied'
+    assert reply['answer'] == '您无权查看其他企业数据，如需管理请切换企业账号。'
+    assert not reply['citations'] and not reply['suggestions']
+    sid = service.create(ACTOR, {})['session_id']
+    service.model.complete.side_effect = None
+    service.model.complete.return_value = plan('knowledge')
+    with patch('app.chains.retrieve', return_value={'evidence':[], 'retrieval':{'matched':False}}):
+        reply = chat(service, sid, '可以导出对账单Excel吗', 'billing-menu-8210')
+    assert len(set(reply['suggestions'])) == 6
+    assert [action['label'] for action in reply['actions']] == ['以上都不是，转人工']

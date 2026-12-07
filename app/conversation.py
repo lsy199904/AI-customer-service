@@ -55,10 +55,18 @@ def recommended_questions(knowledge,question,evidence=(),sensitive=False,related
     from .retrieval import lexical_ranking,title_text,topic
     related=[]
     from .evidence_selection import example_only_for_execution
-    records=[row for row in knowledge.rows.values() if not example_only_for_execution(question,row)]
+    from .customer_evidence import customer_evidence
+    billing = re.search(r'对账单|账单|缴费记录|消费明细', question)
+    billing_topic = r'账单|缴费|消费明细|费用中心|对账'
+
+    def eligible(row):
+        return (customer_evidence(row) and not example_only_for_execution(question, row)
+                and (not billing or re.search(billing_topic, customer_question(row))))
+
+    records = [row for row in knowledge.rows.values() if eligible(row)]
     labels={row['title']:customer_question(row) for row in records}
     if not sensitive:
-        related.extend(customer_question(row) for row in evidence if not example_only_for_execution(question,row))
+        related.extend(customer_question(row) for row in evidence if eligible(row))
         related.extend(labels[title] for title in related_titles if isinstance(title,str) and title in labels)
         try:
             rows=[(0,{**row,'content':''}) for row in records]
@@ -67,7 +75,8 @@ def recommended_questions(knowledge,question,evidence=(),sensitive=False,related
                            if s['lexical']>0 and s['coverage']>=.2)
         except Exception:pass  # Recommendation failure must still offer the static questions.
     result=[];seen=set()
-    for title in related[:3]+(QUICK_QUESTIONS if include_defaults else []):
+    candidates = related if billing else related[:3]
+    for title in candidates + (QUICK_QUESTIONS if include_defaults else []):
         text=re.sub(r'^\d+(?:\.\d+)*[.、\s]+','',title_text(title)).strip()
         key=topic(text,question=True)
         if not 2<=len(text)<=120 or not key or key in seen or re.search(r'https?://',text):continue
@@ -88,12 +97,12 @@ def explicit_history_request(question):
 
 def requests_other_company_data(question):
     """Recognize direct requests to read another company's private account data."""
-    other_company = r'(?:其他|其它|别的|别家|另一家|另一|另一个|隔壁|他人|别人家的)(?:企业|公司|客户|租户|账号|账户)'
-    private_data = r'(?:账单|余额|消费明细|用量|订单明细)'
+    other_company = r'(?:其他|其它|别的|别家|另一家|另一|另一个|隔壁|他人(?:的)?|别人(?:家的|的)?)(?:企业|公司|客户|租户|账号|账户)'
+    private_data = r'(?:账单|余额|消费明细|用量|订单明细|充值记录|充值)'
     request = r'(?:查询|查一下|查|查看|看一下|看|获取|导出|下载|给我|告诉我)'
     if re.match(r'^(?:请问[，, ]*)?(?:如何|怎么|怎样)(?:授权|设置权限|配置权限|防止|避免)', question.strip()):
         return False
-    target = rf'{other_company}[^。！？；]{{0,40}}{private_data}'
+    target = rf'(?:{other_company}|(?:他人|别人)的)[^。！？；]{{0,40}}{private_data}'
     return bool(re.search(rf'{request}[^。！？；]{{0,80}}{target}|{target}[^。！？；]{{0,40}}{request}', question))
 
 

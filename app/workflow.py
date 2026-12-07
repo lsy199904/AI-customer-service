@@ -220,7 +220,7 @@ class SupportWorkflow:
         if intent == 'sensitive':
             values['reason'] = 'sensitive_topic'
         if intent == 'account_access_denied':
-            values.update(answer='您无权查看其他企业的账单、余额或用量，我无法提供这些数据。',
+            values.update(answer='您无权查看其他企业数据，如需管理请切换企业账号。',
                           reason='account_access_denied',success=True)
         if intent == 'out_of_scope':
             values.update(answer=OUT_OF_SCOPE,reason='out_of_scope')

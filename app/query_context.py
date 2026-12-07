@@ -157,15 +157,18 @@ def recent_assistant_anchor(question, recent, previous_query=''):
     if not recent or not (_SHORT_CONTINUATION.fullmatch(question.strip()) or quota_followup(question)):
         return None
     last = recent[-1]
-    if last['role'] != 'assistant' or last.get('status') not in (None, 'answered') or last.get('intent') in ('clarification', 'history'):
+    if last['role'] != 'assistant' or last.get('intent') in ('clarification', 'history'):
         return None
     previous = recent[-2:] if len(recent) > 1 and recent[-2]['role'] == 'user' else [last]
     if len(previous) == 2:
         user_entities = [(entity, pattern, match.group(), previous[0]['index'])
                          for entity, pattern in _PREVIOUS_ENTITIES
                          if (match := re.search(pattern, previous[0]['content'], re.I))]
-        if len(user_entities) == 1:
+        if len(user_entities) == 1 and (last.get('status') in (None, 'answered')
+                                        or user_entities[0][0] == 'API Key'):
             return user_entities[0]
+    if last.get('status') not in (None, 'answered'):
+        return None
     if previous_query:
         bound = [(entity, pattern) for entity, pattern in _PREVIOUS_ENTITIES
                  if re.search(pattern, previous_query, re.I)]
@@ -393,7 +396,8 @@ def interpret(model, question, history, diagnostics=None, *, lookup=None, single
                            and history[index - 1]['role'] == 'user'
                            and dependent(history[index - 1]['content'])
                            and not evidence_domains(history[index - 1]['content'])
-                           and (not stored_query or
+                           and (response.get('reason') in {'no_knowledge', 'insufficient_evidence'}
+                                or not stored_query or
                                 (confirmed_domains and evidence_domains(stored_query) != confirmed_domains)))
         if (failed_followup or response.get('intent') in {
                 'out_of_scope', 'greeting', 'farewell', 'thanks', 'identity', 'capabilities', 'account_access_denied'}
