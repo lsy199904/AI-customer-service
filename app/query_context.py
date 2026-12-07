@@ -35,6 +35,22 @@ def definition_target(question):
     return None
 
 
+def explicit_recall_topic(question):
+    """Strip the recall preamble while preserving the topic and the requested action."""
+    match = re.fullmatch(
+        r'(?:回到|继续聊)\s*(?:刚才|刚刚|之前|昨天|前天)?\s*'
+        r'(?:说的|提到的|聊的|的|那个)?\s*[：:，,]?\s*(.{2,100})',
+        question.strip().rstrip('。？！?!').strip(),
+    )
+    if not match:
+        return None
+    topic = match[1].strip()
+    if re.fullmatch(r'(?:刚才|刚刚|之前|昨天|前天|前面|上面|的|那个|这个|话题|问题)+', topic):
+        return None
+    return topic
+
+
+
 def has_explicit_topic(question):
     if dependent(question):
         return False
@@ -364,9 +380,9 @@ def interpret(model, question, history, diagnostics=None, *, lookup=None, single
 
     if single_turn:
         payload['history_policy'] = '只可使用提供的上一轮问答。追问必须引用原文及其 index。上一轮无法确认对象时用 clarify，不使用 lookup。'
-    explicit_recall = re.match(r'^(?:回到|继续聊)(?:刚才|之前|昨天|前天)?(?:的|那个)?(.{2,100})', question)
+    explicit_recall = explicit_recall_topic(question)
     if explicit_recall and lookup is not None:
-        matches = lookup(explicit_recall[1].rstrip('。？?'))
+        matches = lookup(explicit_recall)
         if matches:
             add_older_messages(payload, matches)
     last_answer = next((item for item in reversed(history) if item['role']=='assistant'), {})

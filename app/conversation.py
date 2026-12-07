@@ -86,6 +86,17 @@ def explicit_history_request(question):
     ))
 
 
+def requests_other_company_data(question):
+    """Recognize direct requests to read another company's private account data."""
+    other_company = r'(?:其他|其它|别的|别家|另一家|另一|另一个|隔壁|他人|别人家的)(?:企业|公司|客户|租户|账号|账户)'
+    private_data = r'(?:账单|余额|消费明细|用量|订单明细)'
+    request = r'(?:查询|查一下|查|查看|看一下|看|获取|导出|下载|给我|告诉我)'
+    if re.search(r'能否授权|如何授权|权限配置|权限规则|防止|避免', question):
+        return False
+    return bool(re.search(rf'{request}[^。！？；]{{0,80}}{other_company}[^。！？；]{{0,40}}{private_data}', question))
+
+
+
 def intent_of(question):
     compact=re.sub(r'[\s\W_]+','',question.lower())
     # Recall asks about the conversation itself, not the business topic mentioned in it.

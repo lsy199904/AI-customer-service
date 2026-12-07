@@ -484,7 +484,7 @@ class Service:
                 'message': '可联系专属客户经理,或使用以下渠道联系人工客服。'}
 
     def bootstrap(self):
-        return {'name': 'SmartTITU 智能客服', 'version':'release-anonymous-20261111', 'welcome': WELCOME,
+        return {'name': 'SmartTITU 智能客服', 'version':os.getenv('SMARTTITU_BUILD_REVISION', '').strip() or 'unknown', 'welcome': WELCOME,
                 'link_policy':{'hosts':PublicLinks().hosts},
                 'quick_questions': list(QUICK_QUESTIONS),
                 'faq':self.faq.batch(),

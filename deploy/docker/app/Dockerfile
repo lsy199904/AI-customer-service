@@ -56,6 +56,9 @@ COPY database/milvus/knowledge-init.sh ./database/milvus/knowledge-init.sh
 # ==========================================
 FROM ${PYTHON_IMAGE} AS runtime
 
+ARG SMARTTITU_BUILD_REVISION=unknown
+ENV SMARTTITU_BUILD_REVISION=${SMARTTITU_BUILD_REVISION}
+
 WORKDIR /srv/assistant
 
 ENV PYTHONUNBUFFERED=1 \
