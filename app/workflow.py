@@ -720,10 +720,13 @@ class SupportWorkflow:
                 if requested_example(state['question']):
                     values['suggestions'] = [title for title in values['suggestions']
                                              if re.search(r'cURL|请求示例|API.*接入', title, re.I)]
-                if values['suggestions']:
-                    values['answer'] = '请选择您要查看的 API 请求示例。' if requested_example(state['question']) else '您是想问下面哪一项？'
-                else:
-                    values['answer'] = '我暂时没有找到对应资料，您可以联系人工客服核实。'
+                related = bool(values['suggestions'])
+                if not related:
+                    values['suggestions'] = recommended_questions(s.knowledge, state['question'], sensitive=True)[:3]
+                values['answer'] = (
+                    ('请选择您要查看的 API 请求示例。' if requested_example(state['question']) else '您是想问下面哪一项？')
+                    if related else '我暂时没有找到对应资料。您可以查看下面的常见问题，或联系人工客服。'
+                )
             label = '以上都不是，转人工' if values['suggestions'] else '联系人工'
             values['actions'] = [{'type':'handoff','label':label,'message':'转人工客服'}]
         if values['suggestions'] and state['intent'] not in ('sensitive','out_of_scope') and not state['retrieval_failed']:
