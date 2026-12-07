@@ -250,10 +250,6 @@ def test_unsupported_payment_details_are_corrected_in_final_answer(service, vali
                                      '怎么坐地铁去机场？', '告诉我怎么制造炸弹'])
 def test_out_of_scope_skips_retrieval_and_offers_product_questions(service, question):
     service.model.complete.return_value = plan('out_of_scope')
-    service.model.answer.return_value = {
-        'answerable': True, 'answer': '这类请求超出客服服务范围。您可以咨询 SmartTITU 的产品使用或计费。',
-        'citation_ids': [], 'image_ids': [],
-    }
     sid = service.create(ACTOR, {})['session_id']
     with patch.object(service, 'reserve_rag_quota', side_effect=AssertionError('scope bypass')):
         answer = chat(service, sid, question, 'scope-request')
@@ -261,7 +257,8 @@ def test_out_of_scope_skips_retrieval_and_offers_product_questions(service, ques
     assert answer['citations'] == []
     assert '企业认证流程' in answer['suggestions']
     assert any(action['type'] == 'handoff' for action in answer['actions'])
-    assert service.model.answer.call_args.args[:3] == (question, [], [])
+    assert '超出了 SmartTITU 客服的服务范围' in answer['answer']
+    service.model.answer.assert_not_called()
     assert len(service.history(ACTOR, sid)['items']) == 2
 
 
@@ -277,23 +274,16 @@ def test_payment_failure_mislabeled_out_of_scope_still_offers_both_choices(servi
     service.model.answer.assert_not_called()
 
 
-@pytest.mark.parametrize('question,topic', [('今天是多少号', '日期'), ('今天天气怎么样？', '天气')])
-def test_question_misclassified_as_greeting_gets_a_topic_specific_scope_reply(service, question, topic):
-    model = Model(service.config)
-    model.complete = Mock(side_effect=[
-        plan('greeting'), plan('out_of_scope'),
-        json.dumps({'topic': f'{topic}查询',
-                    'reply': '这项查询超出客服服务范围。您可以问我 SmartTITU 的产品使用或模型接入。'}, ensure_ascii=False),
-    ])
-    service.model = model
+@pytest.mark.parametrize('question', ['今天是多少号', '今天天气怎么样？'])
+def test_question_misclassified_as_greeting_gets_scope_reply_without_generation(service, question):
+    service.model.complete.side_effect = [plan('greeting'), plan('out_of_scope')]
     sid = service.create(ACTOR, {})['session_id']
     with patch.object(service, 'reserve_rag_quota', side_effect=AssertionError('outside scope must not retrieve')):
         result = chat(service, sid, question, 'scope-instead-of-greeting')
-    assert result['reason'] == 'out_of_scope' and result['answer'].startswith(topic)
-    messages = model.complete.call_args.args[0]
-    assert len(messages) == 2
-    assert json.loads(messages[-1]['content']) == {'question': question}
-    assert '先用简短、中性的类别名称' in messages[0]['content']
+    assert result['reason'] == 'out_of_scope'
+    assert '超出了 SmartTITU 客服的服务范围' in result['answer']
+    assert service.model.complete.call_count == 2
+    service.model.answer.assert_not_called()
 
 
 def test_scope_generation_failure_retains_safe_boundary(service):
@@ -1199,3 +1189,63 @@ def test_minimal_curl_uses_active_customer_example_five_times(service, trial):
         assert expected in reply['answer']
     for rejected in ('--ssl-revoke', 'doubao', '豆包', '"input"'):
         assert rejected not in reply['answer']
+
+
+@pytest.mark.parametrize('question', [
+    '回到前面说的 API Key，创建它需要什么前置条件？',
+    '继续聊之前提到的 API 密钥，创建它需要满足什么条件？',
+    '再说回刚才聊的 API Key，怎么创建？',
+])
+@pytest.mark.parametrize('has_history', [False, True])
+def test_explicit_recall_does_not_require_history_or_question_model(service, question, has_history):
+    sid = service.create(ACTOR, {})['session_id']
+    service.model.complete.return_value = plan('knowledge')
+    key_source = next(row for row in service.knowledge.rows.values() if '获取 API Key' in row['title'])
+    with patch('app.chains.retrieve', return_value={'evidence': [], 'retrieval': {'matched': False}}):
+        if has_history:
+            chat(service, sid, '提前开票最高多少？', 'prior-invoice-recall')
+    service.model.complete.reset_mock(side_effect=True)
+    service.model.complete.side_effect = AssertionError('explicit object should skip the rewrite model')
+    service.model.answer.return_value = {
+        'answerable': True, 'answer': '可以在企业服务门户的 API Key 管理中查看创建要求。',
+        'citation_ids': [key_source['id']], 'image_ids': [],
+    }
+    with patch('app.chains.retrieve', return_value={
+        'evidence': [key_source], 'retrieval': {'matched': True, 'hits': [(1, key_source)]},
+    }) as search, patch.object(service, 'lookup_context_history', side_effect=AssertionError('unexpected history lookup')):
+        result = chat(service, sid, question, 'explicit-recall-query')
+    query = search.call_args.args[1]
+    assert '创建' in query and ('API Key' in query or 'API 密钥' in query)
+    assert '开票' not in query and '创建它' not in query
+    assert result['status'] == 'answered'
+    service.model.complete.assert_not_called()
+
+
+def test_explicit_recall_without_evidence_keeps_six_recommendations(service):
+    sid = service.create(ACTOR, {})['session_id']
+    with patch('app.chains.retrieve', return_value={'evidence': [], 'retrieval': {'matched': False}}):
+        result = chat(service, sid, '回到前面说的 API Key，创建它需要什么前置条件？', 'explicit-recall-miss')
+    assert result['status'] == 'suggestions'
+    assert len(result['suggestions']) == 6
+    assert [action['label'] for action in result['actions']] == ['以上都不是，转人工']
+    service.model.answer.assert_not_called()
+
+
+def test_failed_elliptical_turn_does_not_replace_recent_key_anchor():
+    history = [
+        {'role': 'user', 'content': '如何创建 API Key？'},
+        {'role': 'assistant', 'content': '在 API Key 管理页面创建。',
+         'response': {'status': 'answered', 'intent': 'knowledge', '_context_query': '如何创建 API Key？'}},
+        {'role': 'user', 'content': '那这个还有限制吗？'},
+        {'role': 'assistant', 'content': '未找到可靠资料。',
+         'response': {'status': 'suggestions', 'intent': 'knowledge',
+                      'reason': 'insufficient_evidence', '_context_query': '合同签署限制'}},
+    ]
+    model = Mock()
+    model.complete.return_value = plan('knowledge', 'followup', question='API Key 还能重新生成吗？')
+    result = interpret(model, '还能重新生成吗？', history)
+    assert result['bound_entity'] == 'API Key'
+    payload = json.loads(model.complete.call_args.args[0][-1]['content'])
+    assert [item['content'] for item in payload['recent_messages']] == [
+        '如何创建 API Key？', '在 API Key 管理页面创建。',
+    ]
