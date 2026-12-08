@@ -248,11 +248,13 @@ def ingest_documents(config,rebuild=False,embedder=None):
         if old and old['active'] and old['current_revision']==revision and not rebuild:
             unchanged+=1;continue
         document_id=old['id'] if old else 'DOC-'+hashlib.sha256(relative.encode()).hexdigest()[:20]
+        from .customer_evidence import internal_source
+        audience = 'internal' if internal_source(relative) else 'customer'
         records=[];texts=[]
         for number,chunk in enumerate(parsed.chunks):
             chunk_id='KB-'+hashlib.sha256((document_id+revision+str(number)).encode()).hexdigest()[:24]
             record={**chunk,'id':chunk_id,'document_id':document_id,'revision':revision,'source_file':parsed.filename,
-                    'version':parsed.version,'product':'SmartTITU','audience':'customer','status':'source_based',
+                    'version':parsed.version,'product':'SmartTITU','audience':audience,'status':'source_based',
                     'download_url':'/v1/documents/'+document_id+'/revisions/'+revision+'/download'}
             records.append(record);texts.append(retrieval_text(record))
         vectors=[None]*len(texts);missing=[]

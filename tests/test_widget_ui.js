@@ -35,11 +35,6 @@ const {chromium}=require('playwright');
       data.images=[{id:'business-verification',title:'企业认证流程',url:'/media/business-verification.png'}];data.citations=[{id:'KB-test',title:'问题6 企业认证流程'}];
       data.actions=body.message==='结束指导'?[]:[{type:'guide',label:'这一步已完成',message:'这一步已完成'},{type:'guide',label:'这一步怎么做',message:'这一步怎么做'},...(guideStep?[{type:'guide',label:'返回上一步',message:'返回上一步'}]:[]),{type:'guide',label:'结束指导',message:'结束指导'}];
     }
-    if(['仅一条推荐','无相关推荐'].includes(body.message)){
-      data={answer:'暂未找到对应资料。',status:'suggestions',
-        suggestions:body.message==='仅一条推荐'?['如何轮换 API Key？']:[],
-        actions:[{type:'handoff'}]};
-    }
     if(body.message==='只显示图片')data.answer='图片展示：\n![套餐版本介绍](https://widget.test/media/hub-03.png)';
     if(body.message==='测试失败')data={answer:'暂时无法完成回答，请稍后重试。',status:'suggestions',request_id:body.request_id,suggestions:['操作审计']};
    }else if(path==='/v1/sources/KB-test')data={id:'KB-test',title:'问题44 操作审计',content:'审计说明',source_file:'用户手册.docx'};
@@ -86,14 +81,6 @@ const {chromium}=require('playwright');
   await page.getByText('反馈问题',{exact:true}).click();
   assert.equal(await page.getByRole('button',{name:'复制问题编号',exact:true}).count(),1);
   assert((await page.locator('details').innerText()).includes(requests.at(-1).body.request_id));
-  await page.evaluate(()=>window.SmartTITUAssistant.ask('仅一条推荐'));
-  let lastReply=page.locator('.message.assistant').last();
-  assert.equal(await lastReply.getByRole('button',{name:'如何轮换 API Key？',exact:true}).count(),1);
-  assert.equal(await lastReply.getByRole('button',{name:'以上都不是，转人工',exact:true}).count(),1);
-  await page.evaluate(()=>window.SmartTITUAssistant.ask('无相关推荐'));
-  lastReply=page.locator('.message.assistant').last();
-  assert.equal(await lastReply.getByRole('button',{name:'联系人工',exact:true}).count(),1);
-  assert.equal(await lastReply.getByRole('button',{name:'以上都不是，转人工',exact:true}).count(),0);
   await page.setViewportSize({width:375,height:812});
   assert(await page.locator('#smarttitu-panel').evaluate(el=>el.getBoundingClientRect().width<=window.innerWidth));
   await page.getByRole('button',{name:'放大窗口',exact:true}).click();

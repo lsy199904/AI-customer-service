@@ -749,6 +749,7 @@ def test_http_error_uses_matching_source_when_generation_cannot_answer(service):
 
 def test_curl_request_retries_when_only_partial_evidence_is_selected(service):
     sid = service.create(ACTOR, {})['session_id']
+    service.model.complete.return_value = plan('knowledge')
     service.model.answer.side_effect = evidence_answer
     rows = service.knowledge.rows.values()
     response_example = next(row for row in rows if 'curl' in row['title'].lower() and '响应示例' in row['title'])
@@ -760,7 +761,8 @@ def test_curl_request_retries_when_only_partial_evidence_is_selected(service):
             '_candidate_decisions': [{'selected': True, 'semantic_support': {'support': 'direct'}}]}},
     ]) as search:
         result = chat(service, sid, '给我一个最简单的cURL调用示例。', 'curl-request-example')
-    assert search.call_args_list[1].args[1] == '/v1/chat/completions cURL 请求示例 messages'
+    assert search.call_count == 2
+    assert all(term in search.call_args_list[1].args[1] for term in ('/v1/chat/completions', 'cURL'))
     assert 'curl -X POST' in result['answer']
     assert [citation['id'] for citation in result['citations']] == [request_example['id']]
 
@@ -969,30 +971,64 @@ def test_colloquial_invoice_followup_retries_when_rewrite_changes_the_amount():
     assert '逐字保留本轮金额和日期' in retry['routing_feedback']
 
 
-def test_public_401_uses_customer_fields_when_model_is_unavailable(service):
+@pytest.mark.parametrize('question', [
+    '调用 SmartTITU API 返回 401 怎么办？',
+    'SmartTITU API 认证失败，错误码 401，怎么排查？',
+])
+def test_public_401_uses_retrieved_customer_evidence(service, question):
     sid = service.create(ACTOR, {})['session_id']
-    service.model.complete.side_effect = TimeoutError
-    answer = chat(service, sid, '调用 SmartTITU API 返回 401 怎么办？', 'public-401')
+    service.model.complete.return_value = plan('knowledge')
+    service.model.answer.side_effect = evidence_answer
+    answer = chat(service, sid, question, 'public-401')
     assert answer['status'] == 'answered'
-    assert 'Authorization: Bearer' in answer['answer']
+    assert 'Bearer' in answer['answer']
     assert 'https://api.smarttitu.cn/v1' in answer['answer']
     assert 'ark_api_key' not in answer['answer'] and '本地代理' not in answer['answer']
+    assert any('401' in citation['title'] for citation in answer['citations'])
+    service.model.complete.assert_called()
 
 
 @pytest.mark.parametrize('endpoint,field', [('chat/completions', 'messages'), ('responses', 'input')])
-def test_public_curl_prefers_validated_active_example(service, endpoint, field):
+def test_public_curl_uses_retrieved_validated_example(service, endpoint, field):
     sid = service.create(ACTOR, {})['session_id']
-    service.model.complete.side_effect = TimeoutError
-    with patch('app.chains.retrieve', side_effect=lambda *a, **k: {
-        'evidence': [], 'retrieval': {'matched': False},
-    }) as search:
-        answer = chat(service, sid, f'给我 /v1/{endpoint} 的 cURL 示例', 'public-curl')
-    search.assert_not_called()
-    assert answer['retrieval']['method'] == 'verified_api_example'
+    service.model.complete.return_value = plan('knowledge')
+    answer = chat(service, sid, f'给我 /v1/{endpoint} 的 cURL 示例', 'public-curl')
     assert answer['status'] == 'answered'
+    assert f'/v1/{endpoint}' in answer['answer']
     assert f'"{field}"' in answer['answer']
     assert '<模型ID>' in answer['answer']
     assert '--ssl-revoke' not in answer['answer']
+    assert answer['citations']
+    service.model.complete.assert_called()
+
+
+def test_curl_preserves_explicit_endpoint_when_rewrite_changes_it(service):
+    sid = service.create(ACTOR, {})['session_id']
+    service.model.complete.return_value = plan(
+        'knowledge', normalized_query='给我 /v1/chat/completions 的 cURL 示例',
+    )
+    answer = chat(service, sid, '给我 /v1/responses 的 cURL 示例', 'preserve-responses-example')
+    assert answer['status'] == 'answered'
+    assert '/v1/responses' in answer['answer']
+    assert '"input"' in answer['answer']
+    assert '"messages"' not in answer['answer']
+
+
+def test_curl_with_no_retrieved_example_offers_six_plus_one(service):
+    sid = service.create(ACTOR, {})['session_id']
+    service.model.complete.return_value = plan('knowledge')
+    wrong = next(row for row in service.knowledge.rows.values()
+                 if 'CURL 快速调用(/v1/chat/completions)' in row['title'])
+    with patch('app.chains.retrieve', return_value={
+        'evidence': [wrong], 'retrieval': {'matched': True, 'hits': [(1, wrong)]},
+    }) as retrieve_mock:
+        answer = chat(service, sid, '给我 /v1/responses 的 cURL 示例', 'missing-responses-example')
+    assert retrieve_mock.call_count == 2
+    assert answer['retrieval']['matched'] is False
+    assert len(answer['suggestions']) == 6
+    assert [action['label'] for action in answer['actions']] == ['以上都不是，转人工']
+    assert not answer['citations']
+    service.model.answer.assert_not_called()
 
 
 def test_invoice_reply_restores_supported_required_status(service):
@@ -1008,11 +1044,11 @@ def test_invoice_reply_restores_supported_required_status(service):
     assert '仅【充值成功】且可开票' in answer['answer']
 
 
-def test_colloquial_curl_request_is_not_sent_to_clarification_model(service):
+def test_colloquial_curl_uses_retrieval_after_interpretation_timeout(service):
     sid = service.create(ACTOR, {})['session_id']
-    service.model.complete.side_effect = AssertionError('Explicit cURL request needs no classifier.')
-    with patch('app.chains.retrieve', return_value={'evidence': [], 'retrieval': {'matched': False}}):
-        reply = chat(service, sid, 'cURL 怎么调用？', 'colloquial-curl')
+    service.model.complete.side_effect = TimeoutError('Interpretation unavailable')
+    reply = chat(service, sid, 'cURL 怎么调用？', 'colloquial-curl')
+    service.model.complete.assert_called()
     assert reply['status'] == 'answered'
     assert '"messages"' in reply['answer']
     assert '<模型ID>' in reply['answer']
@@ -1187,15 +1223,28 @@ def test_business_prose_reaches_observer_before_model_finishes(service):
 @pytest.mark.parametrize('trial', range(5))
 def test_minimal_curl_uses_active_customer_example_five_times(service, trial):
     sid = service.create(ACTOR, {})['session_id']
-    service.model.complete.side_effect = AssertionError('The verified example must skip the classifier')
-    with patch('app.chains.retrieve') as search:
-        reply = chat(service, sid, '给我一个最简单的cURL调用示例。', 'minimal-curl-example')
-    search.assert_not_called()
+    service.model.complete.return_value = plan('knowledge')
+    reply = chat(service, sid, '给我一个最简单的cURL调用示例。', 'minimal-curl-example')
+    service.model.complete.assert_called()
     assert reply['status'] == 'answered'
-    assert reply['retrieval']['method'] == 'verified_api_example'
+    assert reply['citations']
     assert not reply['actions']
     for expected in ('curl', 'https://api.smarttitu.cn/v1/chat/completions',
                      'Authorization: Bearer', '"messages"', '<模型ID>'):
         assert expected in reply['answer']
     for rejected in ('--ssl-revoke', 'doubao', '豆包', '"input"'):
         assert rejected not in reply['answer']
+
+
+def test_knowledge_miss_returns_six_suggestions_and_handoff(service):
+    sid = service.create(ACTOR, {})['session_id']
+    service.model.complete.return_value = plan('knowledge')
+    miss = {'evidence': [], 'retrieval': {'matched': False}}
+    with patch('app.chains.retrieve', return_value=miss):
+        result = chat(service, sid, '可以导出对账单 Excel 吗？', 'knowledge-miss-six-plus-one')
+    assert result['status'] == 'suggestions'
+    assert len(set(result['suggestions'])) == 6
+    assert result['actions'] == [
+        {'type': 'handoff', 'label': '以上都不是，转人工', 'message': '转人工客服'},
+    ]
+    service.model.answer.assert_not_called()

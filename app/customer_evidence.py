@@ -4,24 +4,29 @@ import re
 
 
 _INTERNAL = re.compile(
-    r'aihub[ -]?cli|本地代理|\bark_api_key\b|本地\s*(?:api[_ ]?key|鉴权)|配置文件.{0,12}api_key',
+    r'aihub[ -]?cli|本地代理|\bark_api_key\b|本地\s*(?:api[_ ]?key|鉴权)|配置文件.{0,12}api_key'
+    r'|kustomization\.ya?ml|\bsecretGenerator\b|\bkubectl\s+(?:apply|create\s+secret)\b',
     re.I,
 )
+_INTERNAL_SOURCE = re.compile(r'仅限内部|机密文件|内部(?:版|资料|配置|文档)|运营门户操作指引', re.I)
 _VENDOR_IDENTITY = re.compile(r'(?:基于|底层(?:使用|是)|由)\s*(?:豆包|doubao|deepseek|通义|文心|gpt|claude)', re.I)
 _CURL = re.compile(r'\bcurl\b', re.I)
 _CHAT = 'chat/completions'
 _RESPONSES = 'responses'
 
 
+def internal_source(name):
+    return bool(_INTERNAL_SOURCE.search(name or ''))
+
+
 def customer_evidence(row):
+    source = '\n'.join(row.get(field) or '' for field in ('title', 'source_file', 'source_name'))
+    body = row.get('content') or ''
     return (row.get('audience') == 'customer'
-            and not _INTERNAL.search(row.get('title', '') + '\n' + row.get('content', ''))
-            and not _VENDOR_IDENTITY.search(row.get('content', '')))
-
-
-def public_401(question):
-    return bool(re.fullmatch(r'(?:HTTP\s*)?401[？?。]?', question.strip(), re.I)
-                or re.search(r'(?:HTTP\s*401|(?:报|返回|遇到|错误码|状态码)\s*[：:]?\s*401|401\s*(?:错误|怎么|如何|是什|认证失败|unauthorized))', question, re.I))
+            and not internal_source(source)
+            and not re.search(r'仅限内部使用|机密文件', body)
+            and not _INTERNAL.search(source + '\n' + body)
+            and not _VENDOR_IDENTITY.search(body))
 
 
 def requested_example(question):
@@ -177,23 +182,6 @@ def advance_invoice_limit_evidence(query, rows):
     return next((row for row in rows if customer_evidence(row)
                  and '申请预开发票' in row.get('title', '')
                  and re.search(r'只支持预开一次|仅支持预开一次|仅可预开一次', row['content'])), None)
-
-
-def verified_frontend_key_reference(question, resolved, rows):
-    """Require the specific customer security guidance, even if retrieval misses it."""
-    if not re.fullmatch(
-        r'(?:那[，, ]*)?(?:(?:这个|那个)\s*)?(?:API\s*)?(?:Key|密钥)\s*'
-        r'(?:能|可以|能否|可否)放(?:在|到)?(?:前端|浏览器)(?:代码)?(?:吗|么|呢)?[？?。]*',
-        question.strip(), re.I,
-    ) or evidence_domains(resolved) != {'api_key'}:
-        return None
-    return min(
-        (row for row in rows if customer_evidence(row)
-         and re.search(r'获取\s*API\s*Key.*服务端保管', row['title'], re.I)
-         and re.search(r'严禁暴露在前端|不要公开密钥.{0,18}前端', row['content'])),
-        key=lambda row: row['id'], default=None,
-    )
-
 
 
 def verified_followup_reference(domain, query, question, rows):

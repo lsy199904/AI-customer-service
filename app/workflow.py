@@ -23,7 +23,7 @@ from .tools import ToolContext
 
 FALLBACK=NO_ANSWER
 OUT_OF_SCOPE='这个问题超出了 SmartTITU 客服的服务范围。您可以问我产品使用、模型接入、充值或账单等问题。'
-CONTEXT_UNAVAILABLE='暂时无法理解这条问题，请稍后重试。您可以继续使用当前会话。'
+CONTEXT_UNAVAILABLE='我没能接上刚才的话题。您可以补一下指的是哪项业务，或者把问题完整说一遍。'
 UNCLEAR_INPUT='请问您想了解 SmartTITU 的哪项功能，或遇到了什么问题？'
 
 HTTP_STATUS = re.compile(r'(?<!\d)[45]\d{2}(?!\d)')
@@ -120,7 +120,7 @@ class SupportWorkflow:
         for name,fn in [('route',self.route),('retrieve',self.retrieve),('business',self.business),('action',self.account_status),
                         ('generate',self.generate),('clarify',self.clarify),('guide_ack',self.guide_ack),('guide_end',self.guide_end),('validate',self.validate)]:graph.add_node(name,fn)
         graph.add_edge(START,'route')
-        graph.add_conditional_edges('route',lambda s:'guide_ack' if s.get('assistance',{}).get('kind')=='ack' else 'clarify' if s.get('assistance',{}).get('kind')=='clarify' else 'guide_end' if s.get('assistance',{}).get('kind') in ('end','complete') else 'validate' if s['intent'] in ('handoff','sensitive','context_unavailable','account_access_denied','out_of_scope') else 'action' if s['intent']=='account_status' else 'business' if s['intent']=='business' else 'generate' if s['intent'] in (*REPLIES,'history') else 'retrieve')
+        graph.add_conditional_edges('route',lambda s:'guide_ack' if s.get('assistance',{}).get('kind')=='ack' else 'clarify' if s.get('assistance',{}).get('kind')=='clarify' else 'guide_end' if s.get('assistance',{}).get('kind') in ('end','complete') else 'validate' if s['intent'] in ('handoff','sensitive','context_unavailable') else 'action' if s['intent']=='account_status' else 'business' if s['intent']=='business' else 'generate' if s['intent'] in (*REPLIES,'history','out_of_scope') else 'retrieve')
         graph.add_conditional_edges('retrieve',lambda s:'generate' if s['evidence'] or s['candidates'] else 'validate')
         graph.add_edge('guide_ack','validate');graph.add_edge('clarify','validate');graph.add_edge('guide_end','validate')
         graph.add_edge('action','validate');graph.add_edge('business','validate');graph.add_edge('generate','validate');graph.add_edge('validate',END)
@@ -133,21 +133,15 @@ class SupportWorkflow:
         interpretation = {}
         complaint = False
         from .assistance import FLOWS,is_active_guide_control
-        from .query_context import explicit_billing_query, explicit_recall_topic
+        from .query_context import explicit_billing_query
         explicit_guide_control=is_active_guide_control(question,history)
         named_flow = next((key for key, flow in FLOWS.items() if question.rstrip('？?。') == flow['title']), None)
         guide_start = next((key for key, flow in FLOWS.items()
                             if question == '分步指导：' + flow['title']), None)
         billing_query = explicit_billing_query(question) if semantic else None
-        from .customer_evidence import evidence_domains, public_401, requested_example
-        from .conversation import requests_other_company_data
-        recall_topic = explicit_recall_topic(question) if semantic else None
-        api_request = public_401(question) or requested_example(question)
         cold_quota = not history and bool(re.fullmatch(
             r'(?:请问[，, ]*)?额度(?:怎么|如何|怎样)(?:提高|提升|增加)[？?。]*', question.strip()))
-        if requests_other_company_data(question):
-            intent = 'account_access_denied'
-        elif state.get('client_action') == 'handoff':
+        if state.get('client_action') == 'handoff':
             intent = 'handoff'
         elif explicit_guide_control or guide_start:
             intent = 'guide'
@@ -159,14 +153,7 @@ class SupportWorkflow:
         elif billing_query and re.search(r'按账单(?:预开|开)票[呢？?。]*$', question):
             intent = 'knowledge'
             interpretation = {'intent': intent, 'question': billing_query, 'kind': 'independent'}
-        elif recall_topic and len(evidence_domains(recall_topic)) == 1 and re.fullmatch(
-                r'(?:API[ -]?Key|API\s*密钥|发票抬头|提前开票|预开发票|调用限额)'
-                r'(?:[，, ]*(?:最高多少|最多能开多少))?', recall_topic, re.I):
-            intent = 'knowledge'
-            interpretation = {'intent':intent,'question':recall_topic,'kind':'followup','bound_entity':recall_topic}
-            event('question_resolved', interpreted_intent=intent, resolution_kind='explicit_business_recall',
-                  used_context=False)
-        elif cold_quota or api_request:
+        elif cold_quota:
             intent = 'knowledge'
             interpretation = {'intent': intent, 'question': question, 'kind': 'independent'}
         elif semantic:
@@ -194,7 +181,7 @@ class SupportWorkflow:
                 raise
             except Exception as error:
                 event('question_resolution_unavailable', level='WARNING', **error_fields(error))
-                from .query_context import dependent, standalone_fragment
+                from .query_context import dependent, standalone_fragment, recover_recent_followup
                 unclear = standalone_fragment(question) or not any(character.isalnum() for character in question)
                 intent = 'unclear_input' if unclear else 'knowledge'
                 interpretation = {'question':question,'kind':'unavailable'}
@@ -203,11 +190,15 @@ class SupportWorkflow:
                 if billing_query:
                     intent = 'knowledge'
                     interpretation = {'intent':intent,'question':billing_query,'kind':'independent'}
-                elif self.service.config.context_rounds > 1 and dependent(question):
+                elif not unclear and (recovered := recover_recent_followup(question, history)):
+                    intent = 'knowledge'
+                    interpretation = recovered
+                    event('question_resolution_recovered', resolution_kind='followup')
+                elif not unclear and dependent(question):
                     intent = 'knowledge'
                     interpretation = {'intent':intent,'question':question,'kind':'clarify','choices':[],
                                       'reason':'context_unavailable',
-                                      'clarification':'您是想继续问前面的哪项业务？请补充具体对象或遇到的情况，我再帮您查。'}
+                                      'clarification':CONTEXT_UNAVAILABLE}
         elif not any(character.isalnum() for character in question):
             intent = 'unclear_input'
         else:
@@ -221,9 +212,6 @@ class SupportWorkflow:
                 'retrieval':{'matched':False,'method':'skipped','threshold':self.service.config.min_similarity,'similarity':None}}
         if intent == 'sensitive':
             values['reason'] = 'sensitive_topic'
-        if intent == 'account_access_denied':
-            values.update(answer='您无权查看其他企业的账单、余额或用量，我无法提供这些数据。',
-                          reason='account_access_denied',success=True)
         if intent == 'out_of_scope':
             values.update(answer=OUT_OF_SCOPE,reason='out_of_scope')
         if intent == 'context_unavailable':
@@ -317,8 +305,7 @@ class SupportWorkflow:
 
     def retrieve(self,state:State,runtime:Runtime[Context]):
         runtime.context.emit('retrieving');started=time.monotonic()
-        from .customer_evidence import (public_401, requested_example, example_answer,
-                                        verified_frontend_key_reference)
+        from .customer_evidence import customer_evidence, requested_example, example_answer
         question = state['question']
         if not self.service.reserve_rag_quota():
             return {'success':False,'reason':'global_daily_limit','retrieval_failed':True,
@@ -352,22 +339,6 @@ class SupportWorkflow:
                       used_context=resolution['kind']=='followup' or bool(resolution.get('older_messages')))
                 debug_event('resolved_question',original_question=state['question'],**resolution)
                 if resolution['kind']=='clarify':return {'clarification':resolution['clarification']}
-                if state['intent'] == 'knowledge' and public_401(question):
-                    source = next((row for row in self.service.knowledge.rows.values()
-                                   if 'authentication_error' in row['title'] and '401' in row['title']), None)
-                    if source:
-                        return {'evidence': [source], 'retrieval': {'matched': True,
-                                'method': 'public_api_error_reference', 'query': question}}
-                if endpoint:
-                    sample = example_answer(endpoint, self.service.knowledge.rows.values())
-                    if sample:
-                        return {'evidence': [sample[1]], 'retrieval': {'matched': True,
-                                'method': 'verified_api_example', 'query': f'/v1/{endpoint} cURL 请求示例'}}
-                if (state['intent'] == 'knowledge' and not assistance.get('query')
-                        and (source := verified_frontend_key_reference(
-                            question, resolution['question'], self.service.knowledge.rows.values()))):
-                    return {'evidence': [source], 'retrieval': {'matched': True,
-                            'method': 'verified_frontend_key_reference', 'query': resolution['question']}}
                 if resolution.get('subqueries') and not assistance.get('query'):
                     from .deadlines import RetrievalTimeout
                     evidence, indexes, parts, failures = [], {}, [], []
@@ -375,7 +346,8 @@ class SupportWorkflow:
                         check()
                         runtime.context.check()
                         try:
-                            rows = retrieve(self.service.knowledge,query)['evidence']
+                            rows = [row for row in retrieve(self.service.knowledge,query)['evidence']
+                                    if customer_evidence(row)]
                         except (RequestCancelled,RetrievalTimeout):
                             raise
                         except Exception as error:
@@ -398,6 +370,8 @@ class SupportWorkflow:
                                          'parts':[{'question':part['question'],'matched':bool(part['evidence_indexes'])} for part in parts]}}
                 query=state.get('assistance',{}).get('query') or resolution['question']
                 if self.service.config.retrieval_backend!='semantic' and resolution['kind']=='independent':query=retrieval_query(query,[])
+                if endpoint and requested_example(query) != endpoint:
+                    query = question
                 if (state.get('explicit_guide_control') or state['question'].startswith('分步指导：')) and assistance.get('kind')=='guide':
                     direct=self._flow_evidence(assistance['guidance']['flow_id'],query)
                     if direct:
@@ -429,14 +403,13 @@ class SupportWorkflow:
                 weak_evidence = partial_only(found)
                 retry_query=state['question'] if normalized else resolution.get('retry_query')
                 if endpoint and not example_answer(endpoint, found['evidence']):
-                    field = 'messages' if endpoint == 'chat/completions' else 'input'
-                    retry_query = f'/v1/{endpoint} cURL 请求示例 {field}'
+                    retry_query = f'cURL /v1/{endpoint}'
                     weak_evidence = True
                 if not retry_query and not found['evidence']:
                     retry_query = self._retry_business_query(resolved, state['history'])
-                if weak_evidence and resolution['kind']=='independent' and resolved!=state['question']:
+                if not endpoint and weak_evidence and resolution['kind']=='independent' and resolved!=state['question']:
                     retry_query=state['question']
-                if resolution['kind']=='independent':
+                if not endpoint and resolution['kind'] in ('independent', 'unavailable'):
                     retry_query = explicit_http_status(state['question']) or retry_query
                 if domain and (not found['evidence'] or weak_evidence) and (retry_query == resolved
                         or business_domains(retry_query or '') != {domain}):
@@ -449,16 +422,20 @@ class SupportWorkflow:
                     check()
                     retry=guard_followup_evidence(retrieve(self.service.knowledge,retry_query), domain,
                                                   postpaid_invoice=postpaid_invoice)
-                    if domain and not retry['evidence']:
-                        source = verified_followup_reference(
-                            domain, query, question, self.service.knowledge.rows.values())
-                        if source:
-                            retry = guard_followup_evidence({
-                                'evidence': [source], 'retrieval': {'matched': True,
-                                'method': 'verified_followup_reference', 'query': retry_query},
-                            }, domain, postpaid_invoice=postpaid_invoice)
-                    if retry['evidence'] and (not weak_evidence or not partial_only(retry)):
+                    valid_retry = (example_answer(endpoint, retry['evidence']) if endpoint
+                                   else retry['evidence'] and not partial_only(retry))
+                    if valid_retry:
                         found,resolved=retry,retry_query
+                if domain and (not found['evidence'] or partial_only(found)):
+                    source = verified_followup_reference(
+                        domain, query, question, self.service.knowledge.rows.values())
+                    if source:
+                        verified = guard_followup_evidence({
+                            'evidence': [source], 'retrieval': {'matched': True,
+                            'method': 'verified_followup_reference', 'query': resolved},
+                        }, domain, postpaid_invoice=postpaid_invoice)
+                        if verified['evidence']:
+                            found = verified
                 if not found['evidence'] and not assistance.get('query'):
                     if flow_id and (direct := self._flow_evidence(flow_id, resolved)):
                         direct = guard_followup_evidence(direct, domain, postpaid_invoice=postpaid_invoice)
@@ -472,11 +449,16 @@ class SupportWorkflow:
                         'assistance':{'kind':'clarify','choices':found.get('choices',[])},'evidence':[],'candidates':[]}
             runtime.context.check()
             if endpoint and not example_answer(endpoint, found['evidence']):
-                sample = example_answer(endpoint, self.service.knowledge.rows.values())
-                found['evidence'] = [sample[1]] if sample else []
-                found['retrieval']['matched'] = bool(sample)
+                found['evidence'] = []
+                found['retrieval'].update(matched=False, hits=[], reason='no_valid_public_example')
             report=found['retrieval']
-            evidence=found['evidence'];candidates=self.service.media.candidates(report.get('query',state['question']),evidence)
+            evidence = [row for row in found['evidence'] if customer_evidence(row)]
+            if len(evidence) != len(found['evidence']):
+                allowed = {row['id'] for row in evidence}
+                report = {**report, 'matched': bool(evidence),
+                          'hits': [hit for hit in report.get('hits', ()) if hit[1]['id'] in allowed]}
+                event('customer_evidence_filtered', removed_count=len(found['evidence']) - len(evidence))
+            candidates=self.service.media.candidates(report.get('query',state['question']),evidence)
             hits=report.get('hits',[])
             event('retrieval_candidates',selection_policy=report.get('selection_policy'),
                 similarity_knowledge_id=report.get('similarity_knowledge_id'),
@@ -537,22 +519,11 @@ class SupportWorkflow:
             return {'answer':'业务查询暂时不可用，请稍后再试或联系人工客服。','reason':'business_tool_unavailable'}
 
     def generate(self,state:State,runtime:Runtime[Context]):
-        runtime.context.emit('generating');s=self.service;intent=state['intent'];conversation=intent in REPLIES or intent == 'history'
+        runtime.context.emit('generating');s=self.service;intent=state['intent'];conversation=intent in REPLIES or intent in ('history','out_of_scope')
         from .pdf_media import reserved_qr,generation_evidence
         qr=reserved_qr(state.get('resolved_question') or state['question'],state['candidates'])
-        from .customer_evidence import (public_401, requested_example, example_answer,
+        from .customer_evidence import (requested_example, example_answer,
                                         with_invoice_precondition, unsafe_public_answer)
-        if state['retrieval'].get('method') == 'verified_frontend_key_reference':
-            return {'answer': '不能。API Key 只能在服务端保管和使用，不能放在前端或浏览器代码中。'
-                    '前端需要调用时，请让自己的后端发起请求。',
-                    'success': True, 'reason': 'knowledge', 'selected': state['evidence'], 'candidates': []}
-        if intent == 'knowledge' and public_401(state['question']):
-            source = next((row for row in state['evidence'] if 'authentication_error' in row['title']), None)
-            return {'answer': 'HTTP 401 表示认证失败。请核对以下几项：\n'
-                    '1. 在 SmartTITU 控制台确认 API Key 正确、有效，且未过期或被禁用。\n'
-                    '2. 请求头使用 `Authorization: Bearer <API Key>`，确认 Bearer 后有空格。\n'
-                    '3. 客户端 Base URL 填写 `https://api.smarttitu.cn/v1`。',
-                    'success': True, 'reason': 'knowledge', 'selected': [source] if source else [], 'candidates': []}
         if intent == 'knowledge' and (endpoint := requested_example(state['question'])):
             sample = example_answer(endpoint, state['evidence'])
             if sample:
@@ -568,6 +539,7 @@ class SupportWorkflow:
             return {'answer':'当前可用的会话上下文里还没有之前的问答记录。您可以告诉我想回顾的话题。','reason':'history','success':True}
         if intent in REPLIES:return {'answer':REPLIES[intent],'reason':intent,'success':True}
         if s.config.mode!='llm':
+            if intent=='out_of_scope':return {}
             if conversation:return {'answer':REPLIES.get(intent,'暂时无法整理聊天记录，请稍后重试。'),'reason':intent,'success':True}
             if state['candidates'] and intent=='image':return {'answer':'找到这些相关图片，您可以点击放大查看。还想了解哪一部分呢？','reason':'image','success':True,'selected':state['evidence']}
             if state['evidence']:
@@ -608,6 +580,7 @@ class SupportWorkflow:
                 if older:
                     observed={(item.get('created_at'),item['role']) for item in older}
                     history=older+[item for item in history[-6:] if (item.get('created_at'),item['role']) not in observed]
+                history = [item for item in history if not unsafe_public_answer(item['content'])]
             question=state.get('assistance',{}).get('resolved_question') or state['question']
             result=s.model.answer(question,history,evidence,context)
             if runtime.context.observer and (tail := link_stream.finish()):
@@ -618,6 +591,8 @@ class SupportWorkflow:
             runtime.context.check()
             event('generation_completed',citations=len(result.get('citation_ids',[])),
                   history_messages=len(history),elapsed_ms=round((time.monotonic()-started)*1000,2))
+            if intent=='out_of_scope':
+                return {'answer':result['answer']} if result['answerable'] and result['answer'].strip() else {}
             def insufficient():
                 code = explicit_http_status(state['question'])
                 if code and intent=='knowledge':
@@ -670,6 +645,7 @@ class SupportWorkflow:
             event('generation_failed',level='ERROR',evidence_count=len(state['evidence']),
                   history_messages=len(state['history']),elapsed_ms=round((time.monotonic()-started)*1000,2),**error_fields(error))
             s.observe('generation_failed',0)
+            if intent=='out_of_scope':return {}
             if conversation:return {'answer':REPLIES.get(intent,'暂时无法整理聊天记录，请稍后重试。'),'success':True,'reason':'conversation_fallback'}
             return {'reason':'model_unavailable','answer':'当前无法完成知识查询。您可以查看相关问题，或联系人工客服 4008841883、help@china-entercom.net。'}
         finally:s.observe('generation',time.monotonic()-started)
@@ -703,12 +679,11 @@ class SupportWorkflow:
         if not state['success'] and state['intent']!='handoff':
             values.update(images=[],selected=[],suggestions=recommended_questions(s.knowledge,state['question'],
                 state['evidence'],sensitive=state['intent'] in ('sensitive','out_of_scope') or state['retrieval_failed'],
-                related_titles=state['retrieval'].get('_suggestion_titles',[])))
+                related_titles=state['retrieval'].get('_suggestion_titles',[])),
+                actions=[{'type':'handoff','label':'以上都不是，转人工','message':'转人工客服'}])
             if state['reason'] in ('no_knowledge','insufficient_evidence','sensitive_topic'):values['answer']=NO_ANSWER
             if state['intent'] == 'knowledge' and not state['retrieval_failed'] and values['suggestions']:
                 values['answer'] = '我暂时没有找到对应资料。您可以查看下面的推荐问题，或联系人工客服。'
-            label = '以上都不是，转人工' if values['suggestions'] else '联系人工'
-            values['actions'] = [{'type':'handoff','label':label,'message':'转人工客服'}]
         if values['suggestions'] and state['intent'] not in ('sensitive','out_of_scope') and not state['retrieval_failed']:
             from .conversation import suggestion_sources
             try:values['suggestion_sources']=suggestion_sources(s.knowledge,values['suggestions'])

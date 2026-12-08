@@ -127,7 +127,6 @@ args=(
     --build-arg "PYTHON_IMAGE=$PYTHON_IMAGE"
     --build-arg "UV_IMAGE=$UV_IMAGE"
     --build-arg "APT_MIRROR=$APT_MIRROR"
-    --build-arg "SMARTTITU_BUILD_REVISION=$(git_rev)"
     --label "org.opencontainers.image.title=$IMAGE_NAME"
     --label "org.opencontainers.image.version=${TAG:-latest}"
     --label "org.opencontainers.image.revision=$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo unknown)"

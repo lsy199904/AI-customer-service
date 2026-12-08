@@ -365,7 +365,7 @@
       const button=element('button','',question);button.type='button';button.onclick=()=>send(question);group.append(button);
     }
     if(Array.isArray(response.actions)&&response.actions.some(action=>action?.type==='handoff')) {
-      const button=element('button','handoff-choice',group.childElementCount?'以上都不是，转人工':'联系人工');button.type='button';button.onclick=()=>send('转人工客服',false,null,'handoff');group.append(button);
+      const button=element('button','handoff-choice','以上都不是，转人工');button.type='button';button.onclick=()=>send('转人工客服',false,null,'handoff');group.append(button);
     }
     parent.append(group);
   }
