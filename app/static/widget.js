@@ -95,6 +95,7 @@
   function recoverableResponse(response,data) {
     return Object.assign(new Error(data?.error?.message || '客服连接暂时中断，请稍后重试。'),{
       authExpired:response.status===401,
+      sessionBusy:response.status===409&&data?.error?.code==='session_busy',
       recoverable:response.status===401||[502,503,504].includes(response.status)||
         (response.status===409&&data?.error?.code==='session_busy')
     });
@@ -157,7 +158,19 @@
     }
   }
   async function streamReply(path,body,onStage,onDelta=()=>{},onMetadata=()=>{},signal=controller?.signal) {
-    try{return await streamReplyOnce(path,body,onStage,onDelta,onMetadata,signal);}
+    const deadline=Date.now()+15000;
+    for(;;){
+      try{return await streamReplyOnce(path,body,onStage,onDelta,onMetadata,signal);}
+      catch(error){
+        if(!error.sessionBusy||signal?.aborted)throw error;
+        if(Date.now()>=deadline)throw new Error('上一条回答仍在结束，请点击重试。');
+        onStage('waitingForPrevious');
+        await retryPause(500,signal);
+      }
+    }
+  }
+  async function recoverStreamReply(path,body,onStage,onDelta,onMetadata,signal) {
+    try{return await streamReply(path,body,onStage,onDelta,onMetadata,signal);}
     catch(error){
       if(signal?.aborted||!error.recoverable)throw error;
       onStage('reconnecting');
@@ -196,7 +209,7 @@
           const frame=buffer.slice(0,boundary);buffer=buffer.slice(boundary+2);
           const kind=frame.split('\n').find(line=>line.startsWith('event: '))?.slice(7);
           const raw=frame.split('\n').filter(line=>line.startsWith('data: ')).map(line=>line.slice(6)).join('\n');
-          if(raw){const payload=JSON.parse(raw);if(kind==='status')onStage(payload.stage);if(kind==='delta'&&typeof payload.text==='string')onDelta(payload.text);if(kind==='metadata')onMetadata(payload);if(kind==='complete')result=payload;if(kind==='error')throw new Error(payload.message || '服务暂时不可用');}
+          if(raw){const payload=JSON.parse(raw);if(kind==='status')onStage(payload.stage);if(kind==='delta'&&typeof payload.text==='string')onDelta(payload.text);if(kind==='metadata')onMetadata(payload);if(kind==='complete')result=payload;if(kind==='error')throw Object.assign(new Error(payload.message || '服务暂时不可用'),{sessionBusy:payload.code==='session_busy'});}
         }
         if(buffer.length>1000000)throw new Error('客服响应过大');
         if(part.done)break;
@@ -610,10 +623,10 @@
         if (v!==generation || signal.aborted) return;sessionId=created.session_id;
       }
       const path=`/smart-bot/v1/sessions/${sessionId}/messages`,payload={message:text,request_id:rid,...(clientAction?{client_action:clientAction}:{})};
-      const r=faqId ? await request(`/smart-bot/v1/sessions/${sessionId}/faq`,'POST',{faq_id:faqId,request_id:rid},undefined,()=>{if(v===generation)loading.textContent='连接暂时中断，正在重新连接…';},signal) : config.streaming ? await streamReply(path,payload,stage=>{
+      const r=faqId ? await request(`/smart-bot/v1/sessions/${sessionId}/faq`,'POST',{faq_id:faqId,request_id:rid},undefined,()=>{if(v===generation)loading.textContent='连接暂时中断，正在重新连接…';},signal) : config.streaming ? await recoverStreamReply(path,payload,stage=>{
         if(v!==generation||signal.aborted)return;
-        const labels={reconnecting:'连接暂时中断，正在重新连接…',connected:'已连接，正在处理…',routing:'正在理解您的问题…',retrieving:'正在查询相关资料…',generating:'正在整理答案…',assembling:'正在附加配图与来源…',business:'正在查询业务信息…',clarifying:'正在确认您的问题…'};
-        if(stage==='reconnecting')loading.hidden=false;
+        const labels={waitingForPrevious:'正在结束上一条回答，即将发送新问题…',reconnecting:'连接暂时中断，正在重新连接…',connected:'已连接，正在处理…',routing:'正在理解您的问题…',retrieving:'正在查询相关资料…',generating:'正在整理答案…',assembling:'正在附加配图与来源…',business:'正在查询业务信息…',clarifying:'正在确认您的问题…'};
+        if(stage==='reconnecting'||stage==='waitingForPrevious')loading.hidden=false;
         loading.textContent=stage==='assembling'&&!loading.hidden?'正在加载相关图示…':(labels[stage] || '正在为您解答…');
       },delta=>{
         if(v!==generation||signal.aborted)return;
@@ -778,20 +791,29 @@
       fullscreen.setAttribute('aria-pressed',String(active));
       fullscreen.textContent=active?'⤢':'⛶';
     }
-    function toggleFullscreen(){
-      const active=fullscreen.getAttribute('aria-pressed')==='true';
-      if(config.onFullscreen)config.onFullscreen(!active,expanded);
-      else if(config.layout==='iframe'){
-        const change=active?document.exitFullscreen?.():panel.requestFullscreen?.();
-        change?.then(()=>updateFullscreen(root.fullscreenElement===panel)).catch(()=>{});
-        return;
-      } else panel.classList.toggle('fullscreen',!active);
-      resize.hidden=!active || (config.layout==='iframe'&&!config.onResize);
-      updateFullscreen(!active);
-    }
-    if(config.layout==='iframe'&&!config.onFullscreen){
-      fullscreen.hidden=!document.fullscreenEnabled;
-      panel.addEventListener('fullscreenchange',()=>updateFullscreen(root.fullscreenElement===panel));
+    let pageFullscreen=false, changingFullscreen=false;
+    panel.addEventListener('fullscreenchange',()=>{
+      const active=root.fullscreenElement===panel;
+      resize.hidden=active||(config.layout==='iframe'&&!config.onResize);
+      updateFullscreen(active);
+    });
+    async function toggleFullscreen(){
+      if(changingFullscreen)return;
+      changingFullscreen=true;
+      try{
+        if(root.fullscreenElement===panel){
+          await document.exitFullscreen();
+          return;
+        }
+        if(!pageFullscreen&&document.fullscreenEnabled&&panel.requestFullscreen){
+          try{await panel.requestFullscreen();return;}catch{/* Use the page layout if native fullscreen is blocked. */}
+        }
+        pageFullscreen=!pageFullscreen;
+        if(config.onFullscreen)config.onFullscreen(pageFullscreen,expanded);
+        else panel.classList.toggle('fullscreen',pageFullscreen);
+        resize.hidden=pageFullscreen||(config.layout==='iframe'&&!config.onResize);
+        updateFullscreen(pageFullscreen);
+      }finally{changingFullscreen=false;}
     }
     updateFullscreen(false);fullscreen.onclick=toggleFullscreen;
     actions.append(fresh,historyButton,resize,fullscreen,minimize);
