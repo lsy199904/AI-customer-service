@@ -18,6 +18,7 @@
   const windowId='window-'+(crypto.randomUUID?.() || Date.now()+'-'+Math.random().toString(36).slice(2));
   let sessionId = null, initialized = false, busy = false, opened = false, expanded = false;
   let idleTimer, controller, sendController, generation = 0, retry = null, lastFocus;
+  let nextQuestion = null;
   let idleSeconds = 1800;
   const style = `
     :host{all:initial;font-family:Inter,-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;color:#17283b;font-size:14px;line-height:1.6}
@@ -497,7 +498,16 @@
     scroll();
   }
   function clearStatus() { status.textContent='';status.hidden=true; }
-  function setBusy(value) { busy=value;stopButton.hidden=!value||!sendController;stopButton.disabled=false;sendButton.hidden=!stopButton.hidden;sendButton.disabled=value;input.disabled=value;faqList?.querySelectorAll('button').forEach(b=>{b.disabled=value;});if(faqSwap)faqSwap.disabled=value; }
+  function setBusy(value) {
+    busy = value;
+    const localReply = value && sendController;
+    stopButton.hidden = !localReply;
+    stopButton.disabled = Boolean(localReply && sendController.signal.aborted);
+    sendButton.disabled = value && !localReply;
+    input.disabled = value && !initialized;
+    faqList?.querySelectorAll('button').forEach(button => { button.disabled = value; });
+    if (faqSwap) faqSwap.disabled = value;
+  }
   let faqItems=[];
   function renderFAQ(batch) {
     faqItems=Array.isArray(batch?.items)?batch.items:[];
@@ -554,6 +564,7 @@
   }
   async function refresh() {
     stopSync();
+    nextQuestion=null;
     sendController?.abort();sendController=null;
     controller?.abort();controller=new AbortController();const v=++generation;
     return initialize(v);
@@ -568,7 +579,15 @@
   async function send(value, retrying=false, faqId=null, clientAction=null) {
     if(retrying && retry)clientAction=retry.clientAction || null;
     const text=(value ?? input.value).trim();
-    if (!text || busy) return;
+    if (!text) return;
+    if (busy) {
+      // Only a composer submission can replace a running reply in this window.
+      if (value != null || !sendController || nextQuestion || config.faqOnly) return;
+      nextQuestion = text;
+      input.value = '';
+      sendController.abort();
+      return;
+    }
     if (!initialized) { notice('请先完成客服连接。',()=>refresh());return; }
     if (text.length>2000) { notice('问题不能超过2000字');return; }
     if (config.faqOnly&&!faqId) {
@@ -581,7 +600,7 @@
     const rid=retrying && retry?.text===text && (retry?.faqId||null)===faqId ? retry.id : ('msg-'+(crypto.randomUUID?.() || Date.now()+'-'+Math.random().toString(36).slice(2)));
     localRequestId=rid;explicitNew=false;
     if (!retrying) message('user',text);
-    if(!faqId)input.value='';
+    if (!faqId && (value == null || input.value.trim() === text)) input.value = '';
     retry={text,id:rid,faqId,clientAction};
     let live=null,liveText='';
     const loading=element('div','loading','正在为您解答…');transcript.append(loading);scroll();
@@ -626,7 +645,16 @@
         }
         retry=null;
       }
-      live?.remove();loading.remove();if(v===generation) {setBusy(false);input.focus();scroll();}
+      live?.remove();
+      loading.remove();
+      if (v === generation) {
+        const submitted = nextQuestion;
+        nextQuestion = null;
+        setBusy(false);
+        input.focus();
+        scroll();
+        if (submitted) void send(submitted);
+      }
     }
   }
   async function showSource(source) {
@@ -702,7 +730,7 @@
     initialized=false;sessionId=null;return refresh();
   }
   function reset() {
-    stopSync();explicitNew=false;
+    stopSync();explicitNew=false;nextQuestion=null;
     sendController?.abort();sendController=null;
     generation++;controller?.abort();controller=new AbortController();sessionId=null;initialized=false;retry=null;busy=false;
     if(transcript) transcript.replaceChildren();if(quick) quick.replaceChildren();if(sourcePane) {sourcePane.replaceChildren();sourcePane.hidden=true;}
