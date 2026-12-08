@@ -732,8 +732,14 @@
       }
     }catch(err){if(v===generation)list.textContent=err.message;}
   }
-  function close(notify=true) {
+  let leavePageFullscreen;
+  async function close(notify=true) {
     if(!panel) return;
+    if(root.fullscreenElement===panel){
+      try{await document.exitFullscreen();}
+      catch{notice('暂时无法退出全屏，请按 Esc 后再收起。');return;}
+    }
+    leavePageFullscreen?.();
     if(notify && config.layout==='iframe' && opened && config.onClose){config.onClose();return;}
     opened=false;panel.hidden=true;launcher.setAttribute('aria-expanded','false');clearTimeout(idleTimer);lastFocus?.focus?.();
   }
@@ -797,9 +803,17 @@
       resize.hidden=active||(config.layout==='iframe'&&!config.onResize);
       updateFullscreen(active);
     });
+    function setPageFullscreen(active){
+      pageFullscreen=active;
+      if(config.onFullscreen)config.onFullscreen(active,expanded);
+      else panel.classList.toggle('fullscreen',active);
+      resize.hidden=active||(config.layout==='iframe'&&!config.onResize);
+      updateFullscreen(active);
+    }
+    leavePageFullscreen=()=>{if(pageFullscreen)setPageFullscreen(false);};
     async function toggleFullscreen(){
       if(changingFullscreen)return;
-      changingFullscreen=true;
+      changingFullscreen=true;minimize.disabled=true;
       try{
         if(root.fullscreenElement===panel){
           await document.exitFullscreen();
@@ -808,12 +822,8 @@
         if(!pageFullscreen&&document.fullscreenEnabled&&panel.requestFullscreen){
           try{await panel.requestFullscreen();return;}catch{/* Use the page layout if native fullscreen is blocked. */}
         }
-        pageFullscreen=!pageFullscreen;
-        if(config.onFullscreen)config.onFullscreen(pageFullscreen,expanded);
-        else panel.classList.toggle('fullscreen',pageFullscreen);
-        resize.hidden=pageFullscreen||(config.layout==='iframe'&&!config.onResize);
-        updateFullscreen(pageFullscreen);
-      }finally{changingFullscreen=false;}
+        setPageFullscreen(!pageFullscreen);
+      }finally{changingFullscreen=false;minimize.disabled=false;}
     }
     updateFullscreen(false);fullscreen.onclick=toggleFullscreen;
     actions.append(fresh,historyButton,resize,fullscreen,minimize);
