@@ -355,7 +355,7 @@ class SemanticKnowledge:
         report['rerank_threshold']=c.rerank_min_score if c.rerank_enabled else None
         # Below the answer gate, nearby topics may still be offered as questions.
         # This never marks them as matched evidence or lowers the answer threshold.
-        report['_suggestion_titles']=[record['title'] for score,record in ranked[:3]
+        report['_suggestion_titles']=[record['title'] for score,record in ranked[:max(6, c.top_k)]
                                       if score>=max(.2,c.min_similarity-.15)]
         check()
         candidates=fuse(question,ranked,c.min_similarity,c.top_k);check()
@@ -441,7 +441,7 @@ class SemanticKnowledge:
         for dense,row in ranked[:c.top_k]:
             if row['id'] not in seen:decisions.append({'id':row['id'],'title':row['title'],'similarity':round(dense,6),
                 'rerank_score':None,'selected':False,'reason':'below_dense_gate_and_no_qualified_lexical_recall'})
-        report['_suggestion_titles']=[r['title'] for _,r in ranked[:3] if r['id'] not in rejected and r['title'] in report['_suggestion_titles']]
+        report['_suggestion_titles']=[r['title'] for _,r in ranked[:max(6, c.top_k)] if r['id'] not in rejected and r['title'] in report['_suggestion_titles']]
         report['_candidate_decisions']=decisions
         report['hits']=[(s['score'],{**s['row'],'_similarity':round(s['dense'],4),
                          '_rerank_score':s['score'] if c.rerank_enabled else None,

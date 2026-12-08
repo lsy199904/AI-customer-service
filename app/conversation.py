@@ -55,10 +55,17 @@ def recommended_questions(knowledge,question,evidence=(),sensitive=False,related
     from .retrieval import lexical_ranking,title_text,topic
     related=[]
     from .evidence_selection import example_only_for_execution
-    records=[row for row in knowledge.rows.values() if not example_only_for_execution(question,row)]
+    from .customer_evidence import customer_evidence, evidence_domains
+    domains = evidence_domains(question) if not include_defaults else set()
+
+    def eligible(row):
+        return (customer_evidence(row) and not example_only_for_execution(question, row)
+                and (not domains or bool(domains & evidence_domains(row['title']))))
+
+    records = [row for row in knowledge.rows.values() if eligible(row)]
     labels={row['title']:customer_question(row) for row in records}
     if not sensitive:
-        related.extend(customer_question(row) for row in evidence if not example_only_for_execution(question,row))
+        related.extend(customer_question(row) for row in evidence if eligible(row))
         related.extend(labels[title] for title in related_titles if isinstance(title,str) and title in labels)
         try:
             rows=[(0,{**row,'content':''}) for row in records]
@@ -67,7 +74,8 @@ def recommended_questions(knowledge,question,evidence=(),sensitive=False,related
                            if s['lexical']>0 and s['coverage']>=.2)
         except Exception:pass  # Recommendation failure must still offer the static questions.
     result=[];seen=set()
-    for title in related[:3]+(QUICK_QUESTIONS if include_defaults else []):
+    candidates = related[:3] + QUICK_QUESTIONS if include_defaults else related
+    for title in candidates:
         text=re.sub(r'^\d+(?:\.\d+)*[.、\s]+','',title_text(title)).strip()
         key=topic(text,question=True)
         if not 2<=len(text)<=120 or not key or key in seen or re.search(r'https?://',text):continue

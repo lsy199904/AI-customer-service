@@ -677,10 +677,15 @@ class SupportWorkflow:
                 primary_flows=[],candidates=[],selected_images=[],excluded_images=[])
         values={'selected':selected,'images':images,'suggestions':[],'suggestion_sources':[],'actions':[]}
         if not state['success'] and state['intent']!='handoff':
-            values.update(images=[],selected=[],suggestions=recommended_questions(s.knowledge,state['question'],
-                state['evidence'],sensitive=state['intent'] in ('sensitive','out_of_scope') or state['retrieval_failed'],
-                related_titles=state['retrieval'].get('_suggestion_titles',[])),
-                actions=[{'type':'handoff','label':'以上都不是，转人工','message':'转人工客服'}])
+            knowledge_miss = state['intent'] == 'knowledge'
+            query = state['retrieval'].get('query') or state['question']
+            suggestions = recommended_questions(s.knowledge, query, state['evidence'],
+                sensitive=state['intent'] in ('sensitive','out_of_scope') or state['retrieval_failed'],
+                related_titles=state['retrieval'].get('_suggestion_titles',[]),
+                include_defaults=not knowledge_miss)
+            label = '以上都不是，转人工' if suggestions else '联系人工'
+            values.update(images=[],selected=[],suggestions=suggestions,
+                actions=[{'type':'handoff','label':label,'message':'转人工客服'}])
             if state['reason'] in ('no_knowledge','insufficient_evidence','sensitive_topic'):values['answer']=NO_ANSWER
             if state['intent'] == 'knowledge' and not state['retrieval_failed'] and values['suggestions']:
                 values['answer'] = '我暂时没有找到对应资料。您可以查看下面的推荐问题，或联系人工客服。'

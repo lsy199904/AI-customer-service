@@ -86,7 +86,7 @@ const {chromium}=require('playwright');
   assert((await page.locator('details').innerText()).includes(requests.at(-1).body.request_id));
   await page.evaluate(()=>window.SmartTITUAssistant.ask('旧版三条推荐'));
   const buttons=page.locator('.message.assistant').last().locator('.suggestions button');
-  assert.equal(await buttons.count(),7);
+  assert.equal(await buttons.count(),4);
   assert.deepEqual((await buttons.allTextContents()).slice(0,3),['如何查看账单？','账单支付流程','如何查看用量？']);
   assert.equal((await buttons.last().textContent()),'以上都不是，转人工');
   assert.equal((await buttons.allTextContents()).filter(text=>text==='账单支付流程').length,1);

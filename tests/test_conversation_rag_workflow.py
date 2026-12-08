@@ -1014,7 +1014,7 @@ def test_curl_preserves_explicit_endpoint_when_rewrite_changes_it(service):
     assert '"messages"' not in answer['answer']
 
 
-def test_curl_with_no_retrieved_example_offers_six_plus_one(service):
+def test_curl_with_no_retrieved_example_does_not_fabricate_answer(service):
     sid = service.create(ACTOR, {})['session_id']
     service.model.complete.return_value = plan('knowledge')
     wrong = next(row for row in service.knowledge.rows.values()
@@ -1025,8 +1025,8 @@ def test_curl_with_no_retrieved_example_offers_six_plus_one(service):
         answer = chat(service, sid, '给我 /v1/responses 的 cURL 示例', 'missing-responses-example')
     assert retrieve_mock.call_count == 2
     assert answer['retrieval']['matched'] is False
-    assert len(answer['suggestions']) == 6
-    assert [action['label'] for action in answer['actions']] == ['以上都不是，转人工']
+    assert len(answer['suggestions']) <= 6
+    assert [action['type'] for action in answer['actions']] == ['handoff']
     assert not answer['citations']
     service.model.answer.assert_not_called()
 
@@ -1236,15 +1236,22 @@ def test_minimal_curl_uses_active_customer_example_five_times(service, trial):
         assert rejected not in reply['answer']
 
 
-def test_knowledge_miss_returns_six_suggestions_and_handoff(service):
+@pytest.mark.parametrize('count', [0, 3, 6])
+def test_knowledge_miss_recommends_only_available_related_topics(service, count):
     sid = service.create(ACTOR, {})['session_id']
     service.model.complete.return_value = plan('knowledge')
-    miss = {'evidence': [], 'retrieval': {'matched': False}}
-    with patch('app.chains.retrieve', return_value=miss):
-        result = chat(service, sid, '可以导出对账单 Excel 吗？', 'knowledge-miss-six-plus-one')
+    titles = [
+        '账单支付状态如何查询', '账单支付方式有哪些', '账单支付记录如何查看',
+        '账单支付失败怎么处理', '账单支付时间如何确认', '账单支付记录如何导出',
+    ][:count]
+    rows = {str(index): {'id':str(index), 'title':title, 'content':'公开账单支付说明', 'audience':'customer'}
+            for index, title in enumerate(titles)}
+    miss = {'evidence': [], 'retrieval': {'matched': False, '_suggestion_titles': titles}}
+    with patch.object(service.knowledge, 'rows', rows), patch('app.chains.retrieve', return_value=miss):
+        result = chat(service, sid, '账单支付可以导出对账单 Excel 吗？', 'knowledge-miss-related')
     assert result['status'] == 'suggestions'
-    assert len(set(result['suggestions'])) == 6
-    assert result['actions'] == [
-        {'type': 'handoff', 'label': '以上都不是，转人工', 'message': '转人工客服'},
-    ]
+    assert result['suggestions'] == titles
+    assert result['actions'] == [{
+        'type': 'handoff', 'label': '以上都不是，转人工' if count else '联系人工', 'message': '转人工客服',
+    }]
     service.model.answer.assert_not_called()
