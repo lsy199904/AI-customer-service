@@ -18,7 +18,7 @@
   const windowId='window-'+(crypto.randomUUID?.() || Date.now()+'-'+Math.random().toString(36).slice(2));
   let sessionId = null, initialized = false, busy = false, opened = false, expanded = false;
   let idleTimer, controller, sendController, generation = 0, retry = null, lastFocus;
-  let idleSeconds = 1800;
+  let idleSeconds = 1800, fallbackQuestions = [];
   const style = `
     :host{all:initial;font-family:Inter,-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;color:#17283b;font-size:14px;line-height:1.6}
     *{box-sizing:border-box}button,input,textarea{font:inherit}button{cursor:pointer}button:disabled{cursor:wait;opacity:.55}button:focus-visible,a:focus-visible,textarea:focus-visible{outline:3px solid #80bbff;outline-offset:3px}
@@ -360,11 +360,20 @@
   }
   function renderSuggestions(parent,response) {
     const group=element('div','quick suggestions');group.setAttribute('aria-label','推荐问题');
-    for(const question of (Array.isArray(response.suggestions)?response.suggestions:[]).slice(0,6)) {
-      if(typeof question!=='string'||question.length>120||!question.trim())continue;
+    const suggestions=Array.isArray(response.suggestions)?response.suggestions:[];
+    const handoff=Array.isArray(response.actions)&&response.actions.some(action=>action?.type==='handoff');
+    const questions=handoff?[...suggestions,...fallbackQuestions]:suggestions;
+    const seen=new Set();
+    for(const value of questions) {
+      if(typeof value!=='string'||value.length>120||!value.trim())continue;
+      const question=value.trim();
+      const key=question.replace(/[\s？?。]/g,'').toLowerCase();
+      if(!key||seen.has(key))continue;
+      seen.add(key);
       const button=element('button','',question);button.type='button';button.onclick=()=>send(question);group.append(button);
+      if(seen.size===6)break;
     }
-    if(Array.isArray(response.actions)&&response.actions.some(action=>action?.type==='handoff')) {
+    if(handoff) {
       const button=element('button','handoff-choice','以上都不是，转人工');button.type='button';button.onclick=()=>send('转人工客服',false,null,'handoff');group.append(button);
     }
     parent.append(group);
@@ -518,6 +527,7 @@
       config.streaming=boot.capabilities?.streaming===true;config.liveSync=boot.capabilities?.live_sync===true;
       linkPolicy={hosts:Array.isArray(boot.link_policy?.hosts)?boot.link_policy.hosts:[]};
       if (version !== generation) return;
+      fallbackQuestions=Array.isArray(boot.quick_questions)?boot.quick_questions:[];
       renderFAQ(boot.faq);
       idleSeconds=boot.idle_timeout_seconds || 1800;
       // Restore only the most recent session belonging to the authenticated user, as verified by the backend.
