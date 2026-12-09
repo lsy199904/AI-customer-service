@@ -733,12 +733,8 @@
     }catch(err){if(v===generation)list.textContent=err.message;}
   }
   let leavePageFullscreen;
-  async function close(notify=true) {
+  function close(notify=true) {
     if(!panel) return;
-    if(root.fullscreenElement===panel){
-      try{await document.exitFullscreen();}
-      catch{notice('暂时无法退出全屏，请按 Esc 后再收起。');return;}
-    }
     leavePageFullscreen?.();
     if(notify && config.layout==='iframe' && opened && config.onClose){config.onClose();return;}
     opened=false;panel.hidden=true;launcher.setAttribute('aria-expanded','false');clearTimeout(idleTimer);lastFocus?.focus?.();
@@ -792,17 +788,12 @@
     if(config.layout==='iframe'&&!config.onResize)resize.hidden=true;
     const fullscreen=element('button','ghost','⛶');fullscreen.type='button';
     function updateFullscreen(active){
-      fullscreen.title=active?'退出全屏':'全屏';
+      fullscreen.title=active?'还原客服窗口':'铺满网页';
       fullscreen.setAttribute('aria-label',fullscreen.title);
       fullscreen.setAttribute('aria-pressed',String(active));
       fullscreen.textContent=active?'⤢':'⛶';
     }
-    let pageFullscreen=false, changingFullscreen=false;
-    panel.addEventListener('fullscreenchange',()=>{
-      const active=root.fullscreenElement===panel;
-      resize.hidden=active||(config.layout==='iframe'&&!config.onResize);
-      updateFullscreen(active);
-    });
+    let pageFullscreen=false;
     function setPageFullscreen(active){
       pageFullscreen=active;
       if(config.onFullscreen)config.onFullscreen(active,expanded);
@@ -811,20 +802,8 @@
       updateFullscreen(active);
     }
     leavePageFullscreen=()=>{if(pageFullscreen)setPageFullscreen(false);};
-    async function toggleFullscreen(){
-      if(changingFullscreen)return;
-      changingFullscreen=true;minimize.disabled=true;
-      try{
-        if(root.fullscreenElement===panel){
-          await document.exitFullscreen();
-          return;
-        }
-        if(!pageFullscreen&&document.fullscreenEnabled&&panel.requestFullscreen){
-          try{await panel.requestFullscreen();return;}catch{/* Use the page layout if native fullscreen is blocked. */}
-        }
-        setPageFullscreen(!pageFullscreen);
-      }finally{changingFullscreen=false;minimize.disabled=false;}
-    }
+    const toggleFullscreen=()=>setPageFullscreen(!pageFullscreen);
+    fullscreen.hidden=config.layout==='iframe'&&!config.onFullscreen;
     updateFullscreen(false);fullscreen.onclick=toggleFullscreen;
     actions.append(fresh,historyButton,resize,fullscreen,minimize);
     header.append(title,actions);panel.append(header);
