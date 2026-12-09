@@ -586,7 +586,7 @@
     clearStatus();
     transcript.querySelector('.authentication-guide')?.remove();
     config.saveQuestionDraft?.(text);
-    const row=message('assistant','请先通过当前页面的登录入口登录。登录后，您可以继续发送这条问题。');
+    const row=message('assistant','未登录时，您可以点击下方的常见问题查看解答。登录后，即可输入并发送您的问题。');
     row.classList.add('authentication-guide');
   }
   async function send(value, retrying=false, faqId=null, clientAction=null) {
