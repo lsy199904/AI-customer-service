@@ -1,0 +1,4 @@
+services:
+  assistant:
+    environment:
+      GLOBAL_RAG_QUESTIONS_PER_DAY: "10"
