@@ -32,6 +32,7 @@ class RAGSettings:
     pdf_media_enabled: bool=field(default_factory=lambda:os.getenv('PDF_MEDIA_ENABLED','true').lower()=='true')
     pdf_media_dir: str=field(default_factory=lambda:os.getenv('PDF_MEDIA_DIR',str(BASE/'var/pdf_media')))
     source_dir: str=field(default_factory=lambda:os.getenv('KNOWLEDGE_SOURCE_DIR',str(BASE/'knowledge_sources')))
+    model_api_provider: str=field(default_factory=lambda:os.getenv('MODEL_API_PROVIDER','').strip().lower())
     embedding_url: str=field(default_factory=lambda:os.getenv('EMBEDDING_URL','http://127.0.0.1:11434/api/embed'))
     embedding_provider: str=field(default_factory=lambda:os.getenv('EMBEDDING_PROVIDER','ollama'))
     embedding_model: str=field(default_factory=lambda:os.getenv('EMBEDDING_MODEL','bge-m3:latest'))
@@ -59,7 +60,10 @@ class RAGSettings:
         if self.vector_backend=='milvus' and not self.milvus_token:raise ValueError('Milvus部署必须设置MILVUS_TOKEN')
         if self.milvus_index_type not in ('HNSW','AUTOINDEX'):raise ValueError('MILVUS_INDEX_TYPE仅支持HNSW/AUTOINDEX')
         if not self.milvus_database:raise ValueError('MILVUS_DATABASE不能为空')
-        if self.embedding_provider not in ('ollama','openai'):raise ValueError('EMBEDDING_PROVIDER仅支持ollama/openai')
+        if self.model_api_provider not in ('','aliyun','siliconflow'):
+            raise ValueError('MODEL_API_PROVIDER仅支持aliyun/siliconflow，留空使用原有配置')
+        if self.embedding_protocol not in ('ollama','openai','dashscope'):
+            raise ValueError('EMBEDDING_PROVIDER仅支持ollama/openai')
         if not self.embedding_model:raise ValueError('请设置EMBEDDING_MODEL')
         if not -1<=self.min_similarity<=1 or not math.isfinite(self.rerank_min_score):raise ValueError('语义或重排门槛无效')
         if not 1<=self.context_k<=self.top_k<=100:raise ValueError('RAG_CONTEXT_K必须不大于RAG_TOP_K,上限100')
@@ -69,8 +73,14 @@ class RAGSettings:
             validate_endpoint(self.rerank_url,self.http_origins)
 
     @property
+    def embedding_protocol(self):
+        if self.model_api_provider=='aliyun':return 'dashscope'
+        if self.model_api_provider=='siliconflow':return 'openai'
+        return self.embedding_provider
+
+    @property
     def fingerprint(self):
-        data=[PIPELINE_VERSION,TEXT_VERSION,self.embedding_provider,self.embedding_url,self.embedding_model,self.embedding_revision,self.chunk_chars,self.overlap_chars]
+        data=[PIPELINE_VERSION,TEXT_VERSION,self.embedding_protocol,self.embedding_url,self.embedding_model,self.embedding_revision,self.chunk_chars,self.overlap_chars]
         return hashlib.sha256(json.dumps(data).encode()).hexdigest()
 
 
@@ -114,14 +124,29 @@ class EmbeddingClient:
     def __init__(self,config):self.config=config
     def embed(self,texts):
         c=self.config
+        protocol=c.embedding_protocol
+        url=c.embedding_url
         payload={'model':c.embedding_model,'input':texts}
-        if c.embedding_provider=='ollama':payload['truncate']=False
-        data=post_json(c.embedding_url,payload,c.embedding_key,timeout=c.embedding_timeout,stage='embedding')
-        if c.embedding_provider=='ollama':values=data.get('embeddings')
+        if protocol=='ollama':
+            payload['truncate']=False
+        elif protocol=='dashscope':
+            if url.rstrip('/').endswith('/api/v1'):
+                url=url.rstrip('/')+'/services/embeddings/text-embedding/text-embedding'
+            payload['input']={'texts':texts}
+            payload['parameters']={'output_type':'dense'}
+        data=post_json(url,payload,c.embedding_key,timeout=c.embedding_timeout,stage='embedding')
+        if protocol=='ollama':
+            values=data.get('embeddings')
         else:
-            items=data.get('data',[])
-            if not isinstance(items,list) or {x.get('index') for x in items}!={*range(len(texts))}:raise RAGError('Embedding响应索引无效')
-            values=[x['embedding'] for x in sorted(items,key=lambda r:r['index'])]
+            if protocol=='dashscope':
+                items=(data.get('output') or {}).get('embeddings')
+                indexes=[row.get('index',row.get('text_index')) for row in items] if isinstance(items,list) else []
+            else:
+                items=data.get('data')
+                indexes=[row.get('index') for row in items] if isinstance(items,list) else []
+            if len(indexes)!=len(texts) or any(type(index) is not int for index in indexes) or set(indexes)!=set(range(len(texts))):
+                raise RAGError('Embedding响应索引无效')
+            values=[items[position]['embedding'] for position in sorted(range(len(indexes)),key=indexes.__getitem__)]
         if not isinstance(values,list) or len(values)!=len(texts):raise RAGError('Embedding返回数量不匹配')
         vectors=[normalized_vector(v) for v in values]
         if len({len(v) for v in vectors})!=1:raise RAGError('Embedding维度不一致')
@@ -131,8 +156,14 @@ class RerankerClient:
     def __init__(self,config):self.config=config
     def rank(self,question,documents):
         c=self.config
-        data=post_json(c.rerank_url,{'model':c.rerank_model,'query':question,'documents':documents,'top_n':len(documents)},c.rerank_key,timeout=c.rerank_timeout,stage='rerank')
-        results=data.get('results');seen=set();ranked=[]
+        payload={'model':c.rerank_model,'query':question,'documents':documents,'top_n':len(documents)}
+        dashscope=c.model_api_provider=='aliyun'
+        if dashscope:
+            payload={'model':c.rerank_model,'input':{'query':question,'documents':documents},
+                     'parameters':{'top_n':len(documents)}}
+        data=post_json(c.rerank_url,payload,c.rerank_key,timeout=c.rerank_timeout,stage='rerank')
+        results=((data.get('output') or {}) if dashscope else data).get('results')
+        seen=set();ranked=[]
         if not isinstance(results,list):raise RAGError('Reranker没有返回results数组')
         for row in results:
             index=row.get('index');score=row.get('relevance_score')
