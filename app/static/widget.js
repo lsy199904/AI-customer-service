@@ -796,7 +796,7 @@
     let pageFullscreen=false;
     function setPageFullscreen(active){
       pageFullscreen=active;
-      if(config.onFullscreen)config.onFullscreen(active,expanded);
+      if(config.onFullscreen)config.onFullscreen(active,active||expanded);
       else panel.classList.toggle('fullscreen',active);
       resize.hidden=active||(config.layout==='iframe'&&!config.onResize);
       updateFullscreen(active);
