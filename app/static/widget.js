@@ -793,17 +793,38 @@
       fullscreen.setAttribute('aria-pressed',String(active));
       fullscreen.textContent=active?'⤢':'⛶';
     }
-    let pageFullscreen=false;
+    const outerFrame=config.layout==='iframe' && window.parent===window.top ? window.frameElement : null;
+    let pageFullscreen=false, restoreFrame=null;
     function setPageFullscreen(active){
       pageFullscreen=active;
-      if(config.onFullscreen)config.onFullscreen(active,active||expanded);
+      if(outerFrame?.tagName==='IFRAME'){
+        if(active){
+          const layout={
+            position:'fixed', top:'0', right:'0', bottom:'0', left:'0', width:'100vw', height:'100dvh',
+            'max-width':'none', 'max-height':'none', margin:'0',
+            'box-sizing':'border-box', 'border-width':'0', 'border-radius':'0', 'z-index':'2147483002'
+          };
+          const style=outerFrame.style;
+          const previous=Object.keys(layout).map(name=>[name,style.getPropertyValue(name),style.getPropertyPriority(name)]);
+          restoreFrame=()=>{
+            for(const [name,value,priority] of previous){
+              if(value)style.setProperty(name,value,priority);
+              else style.removeProperty(name);
+            }
+          };
+          for(const [name,value] of Object.entries(layout))style.setProperty(name,value,'important');
+        }else{
+          restoreFrame?.();
+          restoreFrame=null;
+        }
+      }else if(config.onFullscreen)config.onFullscreen(active,active||expanded);
       else panel.classList.toggle('fullscreen',active);
       resize.hidden=active||(config.layout==='iframe'&&!config.onResize);
       updateFullscreen(active);
     }
     leavePageFullscreen=()=>{if(pageFullscreen)setPageFullscreen(false);};
     const toggleFullscreen=()=>setPageFullscreen(!pageFullscreen);
-    fullscreen.hidden=config.layout==='iframe'&&!config.onFullscreen;
+    fullscreen.hidden=config.layout==='iframe'&&!outerFrame&&!config.onFullscreen;
     updateFullscreen(false);fullscreen.onclick=toggleFullscreen;
     actions.append(fresh,historyButton,resize,fullscreen,minimize);
     header.append(title,actions);panel.append(header);
